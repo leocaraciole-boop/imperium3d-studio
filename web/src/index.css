@@ -53,3 +53,5 @@ a.link { color: #b5651d; font-size: 14px; }
 button.secundario { background: #fff; color: #1c1c1c; border: 1px solid #1c1c1c; }
 .paleta { display: grid; gap: 4px; margin: 10px 0; font-size: 14px; }
 .paleta i { display: inline-block; width: 14px; height: 14px; border-radius: 3px; vertical-align: -2px; border: 1px solid #0002; }
+.bolinha { display: inline-block; width: 12px; height: 12px; border-radius: 50%; margin-right: 3px; border: 1px solid #0002; vertical-align: middle; }
+.relatorio thead th { text-align: left; font-weight: 600; padding-right: 12px; }

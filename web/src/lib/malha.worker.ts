@@ -1,16 +1,30 @@
-import { prepararParaImpressao, exportarSTL, exportar3MF, estimarGramas, type Malha } from "./malha";
-import { reduzirCores, exportarOBJColorido } from "./cores";
+import { zipSync, strToU8 } from "fflate";
+import { prepararParaImpressao, exportarSTL, exportar3MF, estimarGramas, type Malha, type Relatorio } from "./malha";
+import { reduzirCores, exportarOBJColorido, arquivosOBJColorido, contarTrocas, gastoDasTrocas, CORES_AMS_LITE, type Filamento } from "./cores";
+import { criarManifold, sugerirCortes, dividirEmPartes, malhaPinoSolto, OPCOES_PADRAO, HORAS_POR_GRAMA } from "./partes";
+import ModuleFactory from "manifold-3d";
+import wasmUrl from "manifold-3d/manifold.wasm?url";
 
 let malha: Malha | null = null;
 let cores: Uint8Array | null = null;
+let ultimasCores: { n: number; rotulos: Uint8Array; filamentos: Filamento[] } | null = null;
 let nome = "modelo";
 const responder = (msg: unknown, transf: Transferable[] = []) => (self as unknown as Worker).postMessage(msg, transf);
 
-self.onmessage = (e: MessageEvent) => {
+let wasm: Awaited<ReturnType<typeof ModuleFactory>> | null = null;
+async function manifold() {
+  if (!wasm) { wasm = await ModuleFactory({ locateFile: () => wasmUrl }); wasm.setup(); }
+  return wasm;
+}
+
+const PALETA_PARTES = ["#C9A27E", "#7FA7C9", "#9BC48A", "#D98C8C", "#B79BD1", "#D9C77A", "#8CC9C2", "#C9A0B8"];
+const hexRgb = (h: string) => [1, 3, 5].map((j) => parseInt(h.slice(j, j + 2), 16) / 255);
+
+self.onmessage = async (e: MessageEvent) => {
   const d = e.data;
   try {
     if (d.tipo === "preparar") {
-      nome = d.nome; cores = d.cores ?? null;
+      nome = d.nome; cores = d.cores ?? null; ultimasCores = null;
       const r = prepararParaImpressao(d.pos, d.idx, d.opcoes);
       malha = r.malha;
       const stl = exportarSTL(malha); const tmf = exportar3MF(malha, nome);
@@ -18,18 +32,94 @@ self.onmessage = (e: MessageEvent) => {
     } else if (d.tipo === "cores") {
       if (!malha || !cores) throw new Error("Prepare a malha primeiro.");
       const r = reduzirCores(malha, cores, d.n);
+      ultimasCores = { n: d.n, rotulos: r.rotulos, filamentos: r.filamentos };
       const zip = exportarOBJColorido(malha, r, `${nome}_${d.n}cores`);
       // geometria não indexada com cor por vértice para a prévia
       const nf = malha.idx.length / 3; const pos = new Float32Array(nf * 9); const cor = new Float32Array(nf * 9);
-      const rgb = r.filamentos.map((f) => [1, 3, 5].map((j) => parseInt(f.hex.slice(j, j + 2), 16) / 255));
+      const rgb = r.filamentos.map((f) => hexRgb(f.hex));
       for (let f = 0; f < nf; f++) for (let k = 0; k < 3; k++) {
         const v = malha.idx[f * 3 + k] * 3; const o = f * 9 + k * 3; const c = rgb[r.rotulos[f]];
         pos[o] = malha.pos[v]; pos[o + 1] = malha.pos[v + 1]; pos[o + 2] = malha.pos[v + 2];
         cor[o] = c[0]; cor[o + 1] = c[1]; cor[o + 2] = c[2];
       }
       responder({ tipo: "cores", n: d.n, filamentos: r.filamentos, trocas: r.trocas, purgaG: r.purgaG, horasExtras: r.horasExtras, zip, pos, cor }, [zip.buffer, pos.buffer, cor.buffer]);
+    } else if (d.tipo === "sugerirCortes") {
+      if (!malha) throw new Error("Prepare a malha primeiro.");
+      const w = await manifold(); const { modelo } = criarManifold(w, malha);
+      const cortes = d.n > 1 ? sugerirCortes(modelo, d.n, d.pinoDiamMm) : [];
+      modelo.delete();
+      responder({ tipo: "cortes", cortes });
+    } else if (d.tipo === "partes") {
+      if (!malha) throw new Error("Prepare a malha primeiro.");
+      const w = await manifold();
+      const opc = { ...OPCOES_PADRAO, pinoDiamMm: d.pinoDiamMm, folgaMm: d.folgaMm, cortesZ: d.cortesZ as number[] };
+      const cor = ultimasCores;
+      const r = dividirEmPartes(w, malha, cor?.rotulos ?? null, opc);
+
+      const arquivos: Record<string, Uint8Array> = {};
+      const base = nome.replace(/[^\w-]+/g, "_") || "modelo";
+      const pecas = r.pecas.map((p) => {
+        const rel = { dimensoesMm: p.dimensoesMm, volumeCm3: p.volumeCm3 } as Relatorio;
+        const gramas = estimarGramas(rel);
+        let usadas: number[] = [], trocas = 0;
+        if (cor && p.rotulos) {
+          const s = new Set<number>(); for (const x of p.rotulos) s.add(x); usadas = [...s].sort((a, b) => a - b);
+          trocas = contarTrocas(p.malha, p.rotulos, cor.n);
+          Object.entries(arquivosOBJColorido(p.malha, { rotulos: p.rotulos, filamentos: cor.filamentos }, `${p.nome}_colorido`))
+            .forEach(([k, v]) => { arquivos[`${base}_partes/colorido/${k}`] = v; });
+        }
+        arquivos[`${base}_partes/${p.nome}.3mf`] = exportar3MF(p.malha, p.nome);
+        const g = gastoDasTrocas(trocas);
+        const avisos = [...p.avisos];
+        if (usadas.length > CORES_AMS_LITE) avisos.push(`Tem ${usadas.length} cores: a A1 com 1 AMS Lite troca sozinha só ${CORES_AMS_LITE}. Ajuste os cortes ou troque filamento à mão.`);
+        return {
+          nome: p.nome, dimensoesMm: p.dimensoesMm, volumeCm3: p.volumeCm3, virada: p.virada, gramas,
+          horas: Math.round((gramas * HORAS_POR_GRAMA + g.horasExtras) * 10) / 10, cores: usadas, trocas, purgaG: g.purgaG, avisos,
+        };
+      });
+      if (r.pinosSoltos > 0) arquivos[`${base}_partes/pino_solto_imprimir_${r.pinosSoltos}x.stl`] = new Uint8Array(exportarSTL(malhaPinoSolto(w, opc)));
+      arquivos[`${base}_partes/LEIA-ME.txt`] = strToU8(leiaMe(pecas, r.juntas, r.pinosSoltos, opc.folgaMm, !!cor));
+      const zip = zipSync(arquivos, { level: 6 });
+
+      // prévia: peças lado a lado como ficam na mesa
+      const nTot = r.pecas.reduce((s, p) => s + p.malha.idx.length / 3, 0);
+      const pos = new Float32Array(nTot * 9), corV = new Float32Array(nTot * 9);
+      const rgbFil = cor?.filamentos.map((f) => hexRgb(f.hex));
+      let x0 = 0, o = 0;
+      const larg = r.pecas.map((p) => p.dimensoesMm[0]); const totalL = larg.reduce((s, x) => s + x, 0) + 12 * (larg.length - 1);
+      x0 = -totalL / 2;
+      r.pecas.forEach((p, k) => {
+        const dx = x0 + p.dimensoesMm[0] / 2; x0 += p.dimensoesMm[0] + 12;
+        const corPeca = hexRgb(PALETA_PARTES[k % PALETA_PARTES.length]);
+        const nf = p.malha.idx.length / 3;
+        for (let f = 0; f < nf; f++) {
+          const c = rgbFil && p.rotulos ? rgbFil[p.rotulos[f]] : corPeca;
+          for (let j = 0; j < 3; j++) {
+            const v = p.malha.idx[f * 3 + j] * 3;
+            pos[o] = p.malha.pos[v] + dx; pos[o + 1] = p.malha.pos[v + 1]; pos[o + 2] = p.malha.pos[v + 2];
+            corV[o] = c[0]; corV[o + 1] = c[1]; corV[o + 2] = c[2]; o += 3;
+          }
+        }
+      });
+      responder({ tipo: "partes", pecas, juntas: r.juntas, pinosSoltos: r.pinosSoltos, avisos: r.avisos, zip, pos, cor: corV, comCores: cor ? cor.n : 0 }, [zip.buffer, pos.buffer, corV.buffer]);
     }
   } catch (err) {
-    responder({ tipo: "erro", erro: (err as Error).message });
+    responder({ tipo: "erro", erro: (err as Error).message ?? String(err) });
   }
 };
+
+function leiaMe(pecas: { nome: string; dimensoesMm: number[]; virada: boolean; gramas: number; horas: number; cores: number[] }[],
+  juntas: { z: number; pino: string; diamMm: number; pecas: [string, string] }[], soltos: number, folga: number, comCores: boolean): string {
+  const l: string[] = ["Imperium 3D Studio — modelo dividido em partes", ""];
+  l.push("Cada arquivo .3mf é uma peça já deitada na posição de impressão (face plana na mesa).");
+  l.push("Imprima uma peça por bandeja, ou várias juntas se couberem; em várias impressoras ao mesmo tempo o prazo cai.");
+  if (comCores) l.push("Para cores no Bambu Studio use a pasta colorido/: arraste o .obj (com o .mtl ao lado) e associe as cores aos filamentos do AMS.");
+  l.push("", "Peças:");
+  for (const p of pecas) l.push(`- ${p.nome}: ${p.dimensoesMm.join(" × ")} mm, ~${p.gramas} g, ~${p.horas} h${p.virada ? ", impressa de cabeça para baixo" : ""}${p.cores.length ? `, filamentos ${p.cores.map((c) => c + 1).join(", ")}` : ""}`);
+  l.push("", `Encaixes (pino sextavado, folga ${folga} mm por lado):`);
+  for (const j of juntas) l.push(`- ${j.pecas[0]} + ${j.pecas[1]} na altura ${j.z.toFixed(0)} mm: ${j.pino}${j.diamMm ? ` (Ø ${j.diamMm} mm)` : ""}`);
+  if (soltos) l.push("", `Imprima ${soltos} pino(s) solto(s) (arquivo pino_solto…stl), deitados de lado.`);
+  l.push("", "Montagem: teste o encaixe a seco; se ficar justo, lixe o pino. Cole com cola instantânea (CA) ou epóxi.");
+  l.push("Estimativas de peso e tempo são aproximadas: confirme no fatiador.");
+  return l.join("\n");
+}
