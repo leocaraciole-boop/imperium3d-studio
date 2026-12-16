@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import { supabase } from "../lib/supabase";
+const PrepararImpressao = lazy(() => import("./PrepararImpressao"));
 
 type Foto = { id: string; storage_path: string; url?: string };
 type Job = { id: string; status: string; erro: string | null; criado_em: string; custo_estimado_centavos_usd: number };
@@ -21,6 +22,9 @@ async function chamar(corpo: object): Promise<Resultado & { job_id?: string }> {
 
 export default function ProjetoDetalhe({ projetoId, voltar }: { projetoId: string; voltar: () => void }) {
   const [titulo, setTitulo] = useState("");
+  const [orgId, setOrgId] = useState("");
+  const [alturaPadrao, setAlturaPadrao] = useState(150);
+  const [preparando, setPreparando] = useState<string | null>(null);
   const [fotos, setFotos] = useState<Foto[]>([]);
   const [jobs, setJobs] = useState<Job[]>([]);
   const [resultados, setResultados] = useState<Record<string, Resultado>>({});
@@ -28,8 +32,8 @@ export default function ProjetoDetalhe({ projetoId, voltar }: { projetoId: strin
   const [erro, setErro] = useState("");
 
   const carregar = useCallback(async () => {
-    const { data: p } = await supabase.from("projects").select("titulo").eq("id", projetoId).single();
-    setTitulo(p?.titulo ?? "");
+    const { data: p } = await supabase.from("projects").select("titulo, org_id, requisitos").eq("id", projetoId).single();
+    setTitulo(p?.titulo ?? ""); setOrgId(p?.org_id ?? ""); setAlturaPadrao(p?.requisitos?.altura_mm ?? 150);
     const { data: a } = await supabase.from("assets").select("id, storage_path").eq("project_id", projetoId).eq("tipo", "foto").order("criado_em");
     const comUrl = await Promise.all((a ?? []).map(async (f) => ({
       ...f, url: (await supabase.storage.from("referencias").createSignedUrl(f.storage_path, 3600)).data?.signedUrl,
@@ -109,11 +113,19 @@ export default function ProjetoDetalhe({ projetoId, voltar }: { projetoId: strin
                 {r?.previa_url && <img className="previa" src={r.previa_url} alt="Prévia do modelo" />}
               </div>
               <small>{new Date(j.criado_em).toLocaleString("pt-BR")} · US$ {(j.custo_estimado_centavos_usd / 100).toFixed(2)}</small>
-              {r?.glb_url && <a className="botao" href={r.glb_url} download>Baixar GLB</a>}
+              {r?.glb_url && <div className="acoes-job">
+                <button onClick={() => setPreparando(r.glb_url!)}>Preparar para impressão</button>
+                <a className="link" href={r.glb_url} download>Baixar GLB</a>
+              </div>}
             </li>
           );
         })}
       </ul>
+
+      {preparando && orgId && (
+        <Suspense fallback={<p>Carregando visualizador…</p>}><PrepararImpressao key={preparando} glbUrl={preparando} projetoId={projetoId} orgId={orgId}
+          alturaPadrao={alturaPadrao} nome={titulo.replace(/[^\w-]+/g, "_").slice(0, 40) || "modelo"} fechar={() => setPreparando(null)} /></Suspense>
+      )}
     </main>
   );
 }
