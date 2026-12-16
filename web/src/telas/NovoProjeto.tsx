@@ -6,7 +6,7 @@ async function sha256(f: File) {
   return [...new Uint8Array(h)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-export default function NovoProjeto({ orgId, aoSalvar }: { orgId: string; aoSalvar: () => void }) {
+export default function NovoProjeto({ orgId, aoSalvar }: { orgId: string; aoSalvar: (id: string) => void }) {
   const [titulo, setTitulo] = useState("");
   const [finalidade, setFinalidade] = useState<"decorativa" | "funcional">("decorativa");
   const [altura, setAltura] = useState(150);
@@ -45,7 +45,7 @@ export default function NovoProjeto({ orgId, aoSalvar }: { orgId: string; aoSalv
       });
     }
     setEstado("");
-    aoSalvar();
+    aoSalvar(proj.id);
   }
 
   return (

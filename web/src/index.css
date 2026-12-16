@@ -32,3 +32,10 @@ fieldset { border: 1px solid #e4e1dc; border-radius: 8px; }
 .aviso { font-size: 13px; color: #8a4d24; }
 .erro { color: #b00020; }
 @media (max-width: 760px) { .duas { grid-template-columns: 1fr; } }
+.fotos { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 16px; }
+.foto { display: grid; gap: 8px; }
+.foto img { width: 100%; aspect-ratio: 3/4; object-fit: cover; border-radius: 8px; background: #eee; }
+.confirmar { background: #faf3ea; padding: 10px; border-radius: 8px; font-size: 14px; display: grid; gap: 6px; }
+.confirmar p { margin: 0; }
+.previa { max-width: 220px; display: block; margin-top: 8px; border-radius: 8px; }
+a.botao { background: #1c1c1c; color: #fff; padding: 8px 14px; border-radius: 6px; text-decoration: none; grid-row: 1 / span 2; grid-column: 2; align-self: center; }

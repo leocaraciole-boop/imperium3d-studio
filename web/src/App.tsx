@@ -6,8 +6,9 @@ import CriarEmpresa from "./telas/CriarEmpresa";
 import Projetos from "./telas/Projetos";
 import NovoProjeto from "./telas/NovoProjeto";
 import Orcamento from "./telas/Orcamento";
+import ProjetoDetalhe from "./telas/ProjetoDetalhe";
 
-export type Tela = { nome: "projetos" } | { nome: "novo" } | { nome: "orcamento"; projetoId?: string };
+export type Tela = { nome: "projetos" } | { nome: "novo" } | { nome: "orcamento"; projetoId?: string } | { nome: "projeto"; projetoId: string };
 
 export default function App() {
   const [sessao, setSessao] = useState<Session | null>(null);
@@ -43,7 +44,8 @@ export default function App() {
         </nav>
       </header>
       {tela.nome === "projetos" && <Projetos orgId={orgId} irPara={setTela} />}
-      {tela.nome === "novo" && <NovoProjeto orgId={orgId} aoSalvar={() => setTela({ nome: "projetos" })} />}
+      {tela.nome === "novo" && <NovoProjeto orgId={orgId} aoSalvar={(id) => setTela({ nome: "projeto", projetoId: id })} />}
+      {tela.nome === "projeto" && <ProjetoDetalhe projetoId={tela.projetoId} voltar={() => setTela({ nome: "projetos" })} />}
       {tela.nome === "orcamento" && <Orcamento orgId={orgId} projetoId={tela.projetoId} />}
     </div>
   );

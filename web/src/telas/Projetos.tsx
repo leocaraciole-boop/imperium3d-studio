@@ -23,7 +23,7 @@ export default function Projetos({ orgId, irPara }: { orgId: string; irPara: (t:
       <ul className="lista">
         {lista.map((p) => (
           <li key={p.id}>
-            <div><strong>{p.titulo}</strong> <span className="selo">{STATUS[p.status] ?? p.status}</span></div>
+            <div><button className="link" onClick={() => irPara({ nome: "projeto", projetoId: p.id })}><strong>{p.titulo}</strong></button> <span className="selo">{STATUS[p.status] ?? p.status}</span></div>
             <small>{p.finalidade} · {p.requisitos?.altura_mm ? `${p.requisitos.altura_mm} mm` : "altura não definida"} · {new Date(p.criado_em).toLocaleDateString("pt-BR")}</small>
             <button onClick={() => irPara({ nome: "orcamento", projetoId: p.id })}>Orçar</button>
           </li>
