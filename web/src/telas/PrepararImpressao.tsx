@@ -10,6 +10,8 @@ type Saida = { relatorio: Relatorio; gramas: number; stl: ArrayBuffer; tmf: Uint
 type PecaInfo = { nome: string; dimensoesMm: number[]; volumeCm3: number; virada: boolean; gramas: number; horas: number; cores: number[]; trocas: number; purgaG: number; avisos: string[] };
 type Junta = { z: number; pino: string; diamMm: number; pecas: [string, string] };
 type SaidaPartes = { pecas: PecaInfo[]; juntas: Junta[]; pinosSoltos: number; avisos: string[]; zip: Uint8Array; pos: Float32Array; cor: Float32Array; comCores: number };
+type PecaCorInfo = { nome: string; filamento: number; hex: string; dimensoesMm: number[]; volumeCm3: number; gramas: number; horas: number; apoioCm2: number };
+type SaidaPorCor = { pecas: PecaCorInfo[]; juntas: { a: string; b: string; pinos: number; diamMm: number }[]; pinosSoltos: number; avisos: string[]; zip: Uint8Array; pos: Float32Array; cor: Float32Array };
 type SaidaCores = { n: number; filamentos: Filamento[]; trocas: number; purgaG: number; horasExtras: number; zip: Uint8Array; pos: Float32Array; cor: Float32Array };
 
 function baixar(dados: BlobPart, nome: string, tipo: string) {
@@ -60,6 +62,9 @@ export default function PrepararImpressao({ glbUrl, projetoId, orgId, alturaPadr
   const [pinoDiam, setPinoDiam] = useState(6);
   const [folga, setFolga] = useState(0.2);
   const [saidaPartes, setSaidaPartes] = useState<SaidaPartes | null>(null);
+  const [modoDivisao, setModoDivisao] = useState<"altura" | "cor">("altura");
+  const [volMin, setVolMin] = useState(1);
+  const [saidaPorCor, setSaidaPorCor] = useState<SaidaPorCor | null>(null);
 
   useEffect(() => {
     const el = caixa.current!; const w = el.clientWidth, h = 420;
@@ -95,12 +100,15 @@ export default function PrepararImpressao({ glbUrl, projetoId, orgId, alturaPadr
     const wk = new Worker(new URL("../lib/malha.worker.ts", import.meta.url), { type: "module" });
     worker.current = wk;
     wk.onmessage = (ev) => {
-      const d = ev.data; setProcessando("");
+      const d = ev.data;
+      if (d.tipo === "progresso") { setProcessando(d.texto); return; }
+      setProcessando("");
       if (d.tipo === "erro") { setEstado(`Erro: ${d.erro}`); return; }
       if (d.tipo === "preparado") { setSaida(d); salvar(d); }
-      if (d.tipo === "cores") { setSaidaCores(d); setSaidaPartes(null); mostrarPrevia(d); }
+      if (d.tipo === "cores") { setSaidaCores(d); setSaidaPartes(null); setSaidaPorCor(null); mostrarPrevia(d); }
       if (d.tipo === "cortes") setCortes(d.cortes);
       if (d.tipo === "partes") { setSaidaPartes(d); mostrarPrevia(d); }
+      if (d.tipo === "porCor") { setSaidaPorCor(d); mostrarPrevia(d); }
     };
     return () => { vivo = false; wk.terminate(); ctl.dispose(); r.dispose(); r.domElement.remove(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -124,7 +132,7 @@ export default function PrepararImpressao({ glbUrl, projetoId, orgId, alturaPadr
 
   function processar() {
     if (!geometria.current || !worker.current) return;
-    setProcessando("Reparando a malha…"); setSaida(null); setSaidaCores(null); setSaidaPartes(null); setNPartes(1); setCortes([]); setEstado("");
+    setProcessando("Reparando a malha…"); setSaida(null); setSaidaCores(null); setSaidaPartes(null); setSaidaPorCor(null); setNPartes(1); setCortes([]); setEstado("");
     const c = cenaRef.current; if (c?.previa) { c.cena.remove(c.previa); c.previa = null; } if (c?.modelo) c.modelo.visible = true;
     const { pos, idx, cores } = geometria.current;
     worker.current.postMessage({ tipo: "preparar", pos: pos.slice(), idx: idx.slice(), cores: cores.slice(), opcoes: { alturaMm: altura, yParaCima: true, giroZGraus: giro }, nome });
@@ -145,6 +153,12 @@ export default function PrepararImpressao({ glbUrl, projetoId, orgId, alturaPadr
   function dividir() {
     setProcessando("Cortando e criando os encaixes (pode levar até 1 minuto)…");
     worker.current?.postMessage({ tipo: "partes", cortesZ: cortes, pinoDiamMm: pinoDiam, folgaMm: folga });
+  }
+
+  function dividirPorCor() {
+    setSaidaPorCor(null);
+    setProcessando("Dividindo por cor (pode levar 1 a 2 minutos)…");
+    worker.current?.postMessage({ tipo: "porCor", volumeMinCm3: volMin, pinoDiamMm: pinoDiam, folgaMm: folga });
   }
 
   async function salvar(s: Saida) {
@@ -177,7 +191,7 @@ export default function PrepararImpressao({ glbUrl, projetoId, orgId, alturaPadr
     <section className="preparar">
       <div className="topo-preparar"><h3>Preparar para impressão</h3><button className="discreto" onClick={fechar}>Fechar</button></div>
       <div className="visor"><div ref={caixa} className="tela3d" />{carregando && <p className="sobre">{carregando}</p>}</div>
-      <small>Arraste para girar, role para aproximar.{(sc || saidaPartes) && <> · <button className="link" onClick={verOriginal}>alternar original / prévia</button></>}</small>
+      <small>Arraste para girar, role para aproximar.{(sc || saidaPartes || saidaPorCor) && <> · <button className="link" onClick={verOriginal}>alternar original / prévia</button></>}</small>
       <div className="grade" style={{ marginTop: 12 }}>
         <label>Altura final (mm)<input type="number" min={20} max={256} value={altura} onChange={(e) => setAltura(+e.target.value)} /></label>
         <label>Girar de frente<select value={giro} onChange={(e) => setGiro(+e.target.value)}>
@@ -225,6 +239,45 @@ export default function PrepararImpressao({ glbUrl, projetoId, orgId, alturaPadr
           </>}
 
           <p style={{ margin: "20px 0 4px" }}><strong>Dividir em partes com encaixes</strong></p>
+          <div className="acoes">
+            <button className={modoDivisao === "altura" ? "" : "secundario"} onClick={() => setModoDivisao("altura")}>Cortes na horizontal</button>
+            <button className={modoDivisao === "cor" ? "" : "secundario"} onClick={() => setModoDivisao("cor")}>Uma parte por cor</button>
+          </div>
+          {modoDivisao === "cor" ? <>
+            <small>Cada parte sai de uma cor só (cabelo, pele, roupa…): imprime sem AMS e sem purga, e monta com pinos soltos. As faces de contato acompanham o desenho das cores, então várias partes precisam de suporte.</small>
+            {!sc ? <p className="aviso">Escolha primeiro o número de cores em "Colorido para o AMS".</p> : <>
+              <div className="grade" style={{ marginTop: 8 }}>
+                <label>Juntar manchas menores que (cm³)<input type="number" step={0.5} min={0.2} max={20} value={volMin} onChange={(e) => setVolMin(+e.target.value)} /></label>
+                <label>Pino (mm)<select value={pinoDiam} onChange={(e) => setPinoDiam(+e.target.value)}>
+                  {[4, 5, 6, 8].map((n) => <option key={n} value={n}>Ø {n}</option>)}
+                </select></label>
+                <label>Folga por lado (mm)<input type="number" step={0.05} min={0} max={0.6} value={folga} onChange={(e) => setFolga(+e.target.value)} /></label>
+              </div>
+              <div className="acoes"><button disabled={!!processando} onClick={dividirPorCor}>Dividir em {sc.n} cores</button></div>
+              {saidaPorCor && (() => {
+                const sp = saidaPorCor; const fmt = (x: number) => x.toLocaleString("pt-BR", { maximumFractionDigits: 1 });
+                const total = sp.pecas.reduce((s2, p) => s2 + p.horas, 0), gTot = sp.pecas.reduce((s2, p) => s2 + p.gramas, 0);
+                const porFil = new Map<number, number>(); sp.pecas.forEach((p) => porFil.set(p.filamento, (porFil.get(p.filamento) ?? 0) + p.horas));
+                return <>
+                  <table><thead><tr><th>Parte</th><th>Cor</th><th>Tamanho (mm)</th><th>Filamento</th><th>Tempo*</th></tr></thead><tbody>
+                    {sp.pecas.map((p) => <tr key={p.nome}><td>{p.nome}</td><td><i className="bolinha" style={{ background: p.hex }} /> filamento {p.filamento + 1}</td>
+                      <td>{p.dimensoesMm.map((x) => Math.round(x)).join(" × ")}</td><td>~{p.gramas} g</td><td>~{fmt(p.horas)} h</td></tr>)}
+                  </tbody></table>
+                  <table><tbody>
+                    <tr><td>Total de filamento</td><td>~{gTot} g, sem purga (inteira com {sc.n} cores: ~{saida!.gramas} g + ~{sc.purgaG} g de purga)</td></tr>
+                    <tr><td>Uma impressora, parte por parte</td><td>~{fmt(total)} h (inteira com AMS: ~{fmt(saida!.gramas * 5.2 / 98 + sc.horasExtras)} h)</td></tr>
+                    <tr><td>Uma impressora por cor, ao mesmo tempo</td><td>~{fmt(Math.max(...porFil.values()))} h</td></tr>
+                    <tr><td>Pinos soltos</td><td>{sp.pinosSoltos}</td></tr>
+                  </tbody></table>
+                  <small>* Tempo sem suporte. Partes que precisam de suporte levam mais.</small>
+                  {sp.juntas.map((j, i) => <small key={i} style={{ display: "block" }}>{j.a} + {j.b}: {j.pinos ? `${j.pinos} pino(s) Ø ${j.diamMm} mm` : "só cola"}</small>)}
+                  {sp.avisos.map((a) => <p className="aviso" key={a}>{a}</p>)}
+                  <div className="acoes"><button onClick={() => baixar(sp.zip as Uint8Array<ArrayBuffer>, `${nome}_${altura}mm_por_cor.zip`, "application/zip")}>Baixar partes por cor (ZIP)</button></div>
+                  <small>O ZIP traz um .3mf por parte (o nome diz qual filamento usar), os pinos e um LEIA-ME de montagem.</small>
+                </>;
+              })()}
+            </>}
+          </> : <>
           <small>Corta o modelo na horizontal e cria pinos sextavados de um lado e furos do outro. Cada parte sai deitada na face plana, pronta para a bandeja.{sc ? ` As cores escolhidas (${sc.n}) vão junto.` : " Escolha as cores acima antes, se quiser as partes coloridas."}</small>
           <div className="grade" style={{ marginTop: 8 }}>
             <label>Partes<select value={nPartes} disabled={!!processando} onChange={(e) => escolherPartes(+e.target.value)}>
@@ -268,6 +321,7 @@ export default function PrepararImpressao({ glbUrl, projetoId, orgId, alturaPadr
               <small>O ZIP traz um .3mf por parte{sp.comCores > 0 ? ", a pasta colorido/ com .obj + .mtl de cada parte" : ""} e um LEIA-ME com a montagem. Teste o encaixe a seco antes de colar.</small>
             </>;
           })()}
+          </>}
         </div>
       )}
       {estado && <p>{estado}</p>}
