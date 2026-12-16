@@ -19,3 +19,10 @@ Foto ou áudio → modelo 3D imprimível em FDM + orçamento + pedidos. Produto 
 ```bash
 cd web && cp .env.example .env && npm install && npm run dev
 ```
+
+## Geração 3D (Edge Function `gerar-3d`)
+- Motor: Tripo H3.5 na Fal (US$ 0,40 por foto). O usuário confirma o custo antes de cada geração.
+- Teto mensal por empresa em `credit_wallets.limite_mensal_centavos_usd` (padrão US$ 20); falha do fornecedor devolve o crédito.
+- O GLB gerado vai para o bucket privado `referencias/<org>/<projeto>/` e é registrado em `assets` e `meshes`.
+- Requer o segredo `FAL_KEY` em Supabase → Edge Functions → Secrets (nunca no navegador nem no repositório).
+- Deploy: `supabase functions deploy gerar-3d`.
