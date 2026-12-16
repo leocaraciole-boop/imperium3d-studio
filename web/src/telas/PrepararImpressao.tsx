@@ -7,6 +7,9 @@ import type { Relatorio } from "../lib/malha";
 import type { Filamento } from "../lib/cores";
 
 type Saida = { relatorio: Relatorio; gramas: number; stl: ArrayBuffer; tmf: Uint8Array; temCores: boolean };
+type PecaInfo = { nome: string; dimensoesMm: number[]; volumeCm3: number; virada: boolean; gramas: number; horas: number; cores: number[]; trocas: number; purgaG: number; avisos: string[] };
+type Junta = { z: number; pino: string; diamMm: number; pecas: [string, string] };
+type SaidaPartes = { pecas: PecaInfo[]; juntas: Junta[]; pinosSoltos: number; avisos: string[]; zip: Uint8Array; pos: Float32Array; cor: Float32Array; comCores: number };
 type SaidaCores = { n: number; filamentos: Filamento[]; trocas: number; purgaG: number; horasExtras: number; zip: Uint8Array; pos: Float32Array; cor: Float32Array };
 
 function baixar(dados: BlobPart, nome: string, tipo: string) {
@@ -52,6 +55,11 @@ export default function PrepararImpressao({ glbUrl, projetoId, orgId, alturaPadr
   const [saida, setSaida] = useState<Saida | null>(null);
   const [saidaCores, setSaidaCores] = useState<SaidaCores | null>(null);
   const [estado, setEstado] = useState("");
+  const [nPartes, setNPartes] = useState(1);
+  const [cortes, setCortes] = useState<number[]>([]);
+  const [pinoDiam, setPinoDiam] = useState(6);
+  const [folga, setFolga] = useState(0.2);
+  const [saidaPartes, setSaidaPartes] = useState<SaidaPartes | null>(null);
 
   useEffect(() => {
     const el = caixa.current!; const w = el.clientWidth, h = 420;
@@ -90,13 +98,15 @@ export default function PrepararImpressao({ glbUrl, projetoId, orgId, alturaPadr
       const d = ev.data; setProcessando("");
       if (d.tipo === "erro") { setEstado(`Erro: ${d.erro}`); return; }
       if (d.tipo === "preparado") { setSaida(d); salvar(d); }
-      if (d.tipo === "cores") { setSaidaCores(d); mostrarPrevia(d); }
+      if (d.tipo === "cores") { setSaidaCores(d); setSaidaPartes(null); mostrarPrevia(d); }
+      if (d.tipo === "cortes") setCortes(d.cortes);
+      if (d.tipo === "partes") { setSaidaPartes(d); mostrarPrevia(d); }
     };
     return () => { vivo = false; wk.terminate(); ctl.dispose(); r.dispose(); r.domElement.remove(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [glbUrl]);
 
-  function mostrarPrevia(d: SaidaCores) {
+  function mostrarPrevia(d: { pos: Float32Array; cor: Float32Array }) {
     const c = cenaRef.current!; if (c.previa) { c.cena.remove(c.previa); c.previa.geometry.dispose(); }
     const g = new THREE.BufferGeometry();
     g.setAttribute("position", new THREE.BufferAttribute(d.pos, 3)); g.setAttribute("color", new THREE.BufferAttribute(d.cor, 3));
@@ -114,7 +124,7 @@ export default function PrepararImpressao({ glbUrl, projetoId, orgId, alturaPadr
 
   function processar() {
     if (!geometria.current || !worker.current) return;
-    setProcessando("Reparando a malha…"); setSaida(null); setSaidaCores(null); setEstado("");
+    setProcessando("Reparando a malha…"); setSaida(null); setSaidaCores(null); setSaidaPartes(null); setNPartes(1); setCortes([]); setEstado("");
     const c = cenaRef.current; if (c?.previa) { c.cena.remove(c.previa); c.previa = null; } if (c?.modelo) c.modelo.visible = true;
     const { pos, idx, cores } = geometria.current;
     worker.current.postMessage({ tipo: "preparar", pos: pos.slice(), idx: idx.slice(), cores: cores.slice(), opcoes: { alturaMm: altura, yParaCima: true, giroZGraus: giro }, nome });
@@ -123,6 +133,18 @@ export default function PrepararImpressao({ glbUrl, projetoId, orgId, alturaPadr
   function gerarCores(n: number) {
     setProcessando(`Separando em ${n} cor${n > 1 ? "es" : ""}…`);
     worker.current?.postMessage({ tipo: "cores", n });
+  }
+
+  function escolherPartes(n: number) {
+    setNPartes(n); setSaidaPartes(null);
+    if (n <= 1) { setCortes([]); return; }
+    setProcessando("Procurando as melhores alturas de corte…");
+    worker.current?.postMessage({ tipo: "sugerirCortes", n, pinoDiamMm: pinoDiam });
+  }
+
+  function dividir() {
+    setProcessando("Cortando e criando os encaixes (pode levar até 1 minuto)…");
+    worker.current?.postMessage({ tipo: "partes", cortesZ: cortes, pinoDiamMm: pinoDiam, folgaMm: folga });
   }
 
   async function salvar(s: Saida) {
@@ -155,7 +177,7 @@ export default function PrepararImpressao({ glbUrl, projetoId, orgId, alturaPadr
     <section className="preparar">
       <div className="topo-preparar"><h3>Preparar para impressão</h3><button className="discreto" onClick={fechar}>Fechar</button></div>
       <div className="visor"><div ref={caixa} className="tela3d" />{carregando && <p className="sobre">{carregando}</p>}</div>
-      <small>Arraste para girar, role para aproximar.{sc && <> · <button className="link" onClick={verOriginal}>alternar original / cores do AMS</button></>}</small>
+      <small>Arraste para girar, role para aproximar.{(sc || saidaPartes) && <> · <button className="link" onClick={verOriginal}>alternar original / prévia</button></>}</small>
       <div className="grade" style={{ marginTop: 12 }}>
         <label>Altura final (mm)<input type="number" min={20} max={256} value={altura} onChange={(e) => setAltura(+e.target.value)} /></label>
         <label>Girar de frente<select value={giro} onChange={(e) => setGiro(+e.target.value)}>
@@ -184,7 +206,7 @@ export default function PrepararImpressao({ glbUrl, projetoId, orgId, alturaPadr
           {saida!.temCores && <>
             <p style={{ margin: "16px 0 4px" }}><strong>Colorido para o AMS</strong></p>
             <div className="acoes">
-              {[2, 3, 4].map((n) => <button key={n} className={sc?.n === n ? "" : "secundario"} disabled={!!processando} onClick={() => gerarCores(n)}>{n} cores</button>)}
+              {[2, 3, 4, 5, 6, 7, 8].map((n) => <button key={n} className={sc?.n === n ? "" : "secundario"} disabled={!!processando} onClick={() => gerarCores(n)}>{n} cores</button>)}
             </div>
             {sc && <>
               <div className="paleta">
@@ -196,10 +218,56 @@ export default function PrepararImpressao({ glbUrl, projetoId, orgId, alturaPadr
                 <tr><td>Tempo extra</td><td>~{sc.horasExtras.toLocaleString("pt-BR")} h a mais</td></tr>
               </tbody></table>
               <p className="aviso">Cada troca de cor descarta filamento e tempo. Use esses números no orçamento (campo "Purga / descarte").</p>
+              {sc.n > 4 && <p className="aviso">A Bambu A1 com 1 AMS Lite troca sozinha só 4 cores. Com {sc.n} cores numa peça inteira você teria de trocar filamento à mão durante a impressão. Melhor: divida o modelo em partes abaixo para que cada parte use até 4 cores, ou imprima algumas cores e pinte os detalhes à mão.</p>}
               <div className="acoes"><button onClick={() => baixar(sc.zip as Uint8Array<ArrayBuffer>, `${nome}_${altura}mm_${sc.n}cores.zip`, "application/zip")}>Baixar colorido ({sc.n} cores, ZIP)</button></div>
               <small>No Bambu Studio: descompacte o ZIP (o .obj e o .mtl juntos), arraste o .obj para a mesa e, na janela de cores, associe cada cor a um filamento do AMS.</small>
             </>}
           </>}
+
+          <p style={{ margin: "20px 0 4px" }}><strong>Dividir em partes com encaixes</strong></p>
+          <small>Corta o modelo na horizontal e cria pinos sextavados de um lado e furos do outro. Cada parte sai deitada na face plana, pronta para a bandeja.{sc ? ` As cores escolhidas (${sc.n}) vão junto.` : " Escolha as cores acima antes, se quiser as partes coloridas."}</small>
+          <div className="grade" style={{ marginTop: 8 }}>
+            <label>Partes<select value={nPartes} disabled={!!processando} onChange={(e) => escolherPartes(+e.target.value)}>
+              {[1, 2, 3, 4, 5, 6].map((n) => <option key={n} value={n}>{n === 1 ? "inteira" : n}</option>)}
+            </select></label>
+            <label>Pino (mm)<select value={pinoDiam} onChange={(e) => setPinoDiam(+e.target.value)}>
+              {[4, 5, 6, 8].map((n) => <option key={n} value={n}>Ø {n}</option>)}
+            </select></label>
+            <label>Folga por lado (mm)<input type="number" step={0.05} min={0} max={0.6} value={folga} onChange={(e) => setFolga(+e.target.value)} /></label>
+          </div>
+          {cortes.length > 0 && <>
+            <div className="grade">
+              {cortes.map((z, i) => <label key={i}>Corte {i + 1} (altura mm)<input type="number" step={1} min={5} max={r.dimensoesMm[2] - 5} value={z}
+                onChange={(e) => { const c = [...cortes]; c[i] = +e.target.value; setCortes(c); setSaidaPartes(null); }} /></label>)}
+            </div>
+            <div className="acoes"><button disabled={!!processando} onClick={dividir}>Dividir e criar encaixes</button></div>
+          </>}
+          {saidaPartes && (() => {
+            const sp = saidaPartes; const total = sp.pecas.reduce((s, p) => s + p.horas, 0); const maior = Math.max(...sp.pecas.map((p) => p.horas));
+            const purgaTot = sp.pecas.reduce((s, p) => s + p.purgaG, 0);
+            const fmt = (x: number) => x.toLocaleString("pt-BR", { maximumFractionDigits: 1 });
+            return <>
+              <table><thead><tr><th>Parte</th><th>Tamanho (mm)</th><th>Filamento</th><th>Tempo</th>{sp.comCores > 0 && <th>Cores</th>}{sp.comCores > 0 && <th>Trocas</th>}</tr></thead><tbody>
+                {sp.pecas.map((p) => <tr key={p.nome}>
+                  <td>{p.nome}{p.virada ? " (de cabeça p/ baixo)" : ""}</td><td>{p.dimensoesMm.map((x) => Math.round(x)).join(" × ")}</td>
+                  <td>~{p.gramas} g</td><td>~{fmt(p.horas)} h</td>
+                  {sp.comCores > 0 && <td>{p.cores.map((c) => <i key={c} className="bolinha" style={{ background: sc?.filamentos[c]?.hex }} title={`Filamento ${c + 1}`} />)}</td>}
+                  {sp.comCores > 0 && <td>~{p.trocas.toLocaleString("pt-BR")}</td>}
+                </tr>)}
+              </tbody></table>
+              <table><tbody>
+                <tr><td>Uma impressora (uma parte depois da outra)</td><td>~{fmt(total)} h</td></tr>
+                <tr><td>Uma impressora por parte, ao mesmo tempo</td><td>~{fmt(maior)} h</td></tr>
+                {sp.comCores > 0 && sc && <tr><td>Purga somando as partes</td><td>~{purgaTot} g (inteira: ~{sc.purgaG} g)</td></tr>}
+              </tbody></table>
+              <p className="aviso">Numa impressora só, dividir não encurta muito o tempo total. O ganho vem de imprimir as partes em impressoras diferentes ao mesmo tempo, de caber peças maiores que a mesa e, nas peças coloridas, de cada parte ter menos cores (menos purga).</p>
+              {sp.juntas.map((j, i) => <small key={i} style={{ display: "block" }}>Junta {j.pecas[0]} + {j.pecas[1]} em {Math.round(j.z)} mm: pino {j.pino}{j.diamMm ? ` (Ø ${j.diamMm} mm)` : ""}</small>)}
+              {sp.pinosSoltos > 0 && <small style={{ display: "block" }}>{sp.pinosSoltos} pino(s) solto(s) incluído(s) no ZIP.</small>}
+              {[...sp.avisos, ...sp.pecas.flatMap((p) => p.avisos.map((a) => `${p.nome}: ${a}`))].map((a) => <p className="aviso" key={a}>{a}</p>)}
+              <div className="acoes"><button onClick={() => baixar(sp.zip as Uint8Array<ArrayBuffer>, `${nome}_${altura}mm_${sp.pecas.length}partes.zip`, "application/zip")}>Baixar partes (ZIP)</button></div>
+              <small>O ZIP traz um .3mf por parte{sp.comCores > 0 ? ", a pasta colorido/ com .obj + .mtl de cada parte" : ""} e um LEIA-ME com a montagem. Teste o encaixe a seco antes de colar.</small>
+            </>;
+          })()}
         </div>
       )}
       {estado && <p>{estado}</p>}

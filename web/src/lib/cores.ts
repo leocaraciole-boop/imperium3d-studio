@@ -56,7 +56,7 @@ function vizinhas(m: Malha): Int32Array {
   return viz;
 }
 
-/** n = número de filamentos (1 a 4). coresFace: RGB por face ORIGINAL (antes do reparo). */
+/** n = número de filamentos (1 a 8). coresFace: RGB por face ORIGINAL (antes do reparo). */
 export function reduzirCores(m: Malha, coresFace: Uint8Array, n: number, alturaCamadaMm = 0.2): ResultadoCores {
   const nf = m.idx.length / 3; const area = areas(m);
   const lab = new Float32Array(nf * 3); const tem = new Uint8Array(nf);
@@ -101,7 +101,7 @@ export function reduzirCores(m: Malha, coresFace: Uint8Array, n: number, alturaC
   for (let it = 0; it < 3; it++) {
     const novo = rot.slice();
     for (let f = 0; f < nf; f++) {
-      const cont = [0, 0, 0, 0];
+      const cont = new Array(n).fill(0);
       for (let k = 0; k < 3; k++) { const g = viz[f * 3 + k]; if (g >= 0 && rot[g] !== 255) cont[rot[g]]++; }
       let best = rot[f], bc = rot[f] === 255 ? 0 : cont[rot[f]];
       for (let i = 0; i < n; i++) if (cont[i] >= 2 && cont[i] > bc) { best = i; bc = cont[i]; }
@@ -119,22 +119,33 @@ export function reduzirCores(m: Malha, coresFace: Uint8Array, n: number, alturaC
   const total = areaRot.reduce((s, x) => s + x, 0) || 1;
   const filamentos = ordem.map((i) => ({ hex: labParaHex(centros[i]), areaPct: Math.round((areaRot[i] / total) * 1000) / 10 }));
 
-  // trocas: em cada camada, (cores presentes − 1)
-  let zmax = 0; for (let i = 2; i < m.pos.length; i += 3) zmax = Math.max(zmax, m.pos[i]);
-  const camadas = Math.max(1, Math.ceil(zmax / alturaCamadaMm));
-  const mascara = new Uint8Array(camadas);
+  const trocas = contarTrocas(m, rot, n, alturaCamadaMm);
+  return { rotulos: rot, filamentos, trocas, ...gastoDasTrocas(trocas) };
+}
+
+/** Limite de cores automáticas da Bambu A1 com 1 AMS Lite. */
+export const CORES_AMS_LITE = 4;
+
+export function gastoDasTrocas(trocas: number): { purgaG: number; horasExtras: number } {
+  return { purgaG: Math.round(trocas * G_POR_TROCA), horasExtras: Math.round(((trocas * S_POR_TROCA) / 3600) * 10) / 10 };
+}
+
+/** Trocas estimadas: em cada camada, (cores presentes − 1). Também devolve quais cores aparecem. */
+export function contarTrocas(m: Malha, rot: Uint8Array, n: number, alturaCamadaMm = 0.2): number {
+  if (n <= 1) return 0;
+  const nf = m.idx.length / 3;
+  let zmin = Infinity, zmax = -Infinity;
+  for (let i = 2; i < m.pos.length; i += 3) { zmin = Math.min(zmin, m.pos[i]); zmax = Math.max(zmax, m.pos[i]); }
+  const camadas = Math.max(1, Math.ceil((zmax - zmin) / alturaCamadaMm));
+  const mascara = new Uint32Array(camadas);
   for (let f = 0; f < nf; f++) {
     let z0 = Infinity, z1 = -Infinity;
-    for (let k = 0; k < 3; k++) { const z = m.pos[m.idx[f * 3 + k] * 3 + 2]; z0 = Math.min(z0, z); z1 = Math.max(z1, z); }
+    for (let k = 0; k < 3; k++) { const z = m.pos[m.idx[f * 3 + k] * 3 + 2] - zmin; z0 = Math.min(z0, z); z1 = Math.max(z1, z); }
     for (let c = Math.floor(z0 / alturaCamadaMm); c <= Math.min(camadas - 1, Math.floor(z1 / alturaCamadaMm)); c++) mascara[c] |= 1 << rot[f];
   }
   let trocas = 0;
-  for (const b of mascara) { let k = 0; for (let i = 0; i < 4; i++) if (b & (1 << i)) k++; trocas += Math.max(0, k - 1); }
-  if (n === 1) trocas = 0;
-  return {
-    rotulos: rot, filamentos, trocas,
-    purgaG: Math.round(trocas * G_POR_TROCA), horasExtras: Math.round(((trocas * S_POR_TROCA) / 3600) * 10) / 10,
-  };
+  for (const b of mascara) { let k = 0; for (let i = 0; i < n; i++) if (b & (1 << i)) k++; trocas += Math.max(0, k - 1); }
+  return trocas;
 }
 
 function labParaHex([L, A, B]: number[]): string {
@@ -147,19 +158,27 @@ function labParaHex([L, A, B]: number[]): string {
 }
 
 /** ZIP com OBJ + MTL: faces agrupadas por filamento (usemtl), cor em Kd. */
-export function exportarOBJColorido(m: Malha, r: ResultadoCores, nome: string): Uint8Array {
+export function exportarOBJColorido(m: Malha, r: Pick<ResultadoCores, "rotulos" | "filamentos">, nome: string): Uint8Array {
+  return zipSync(arquivosOBJColorido(m, r, nome), { level: 6 });
+}
+
+/** Arquivos .obj e .mtl (nome-base.obj referencia nome-base.mtl). */
+export function arquivosOBJColorido(m: Malha, r: Pick<ResultadoCores, "rotulos" | "filamentos">, nome: string): Record<string, Uint8Array> {
   const base = nome.replace(/[^\w-]+/g, "_") || "modelo";
+  const nf = m.idx.length / 3;
+  const usados = new Set<number>(); for (let f = 0; f < nf; f++) usados.add(r.rotulos[f]);
   const mtl = r.filamentos.map((f, i) => {
+    if (!usados.has(i)) return "";
     const [R, G, B] = [1, 3, 5].map((j) => parseInt(f.hex.slice(j, j + 2), 16) / 255);
-    return `newmtl filamento${i + 1}\nKd ${R.toFixed(4)} ${G.toFixed(4)} ${B.toFixed(4)}\n`;
-  }).join("\n");
-  const linhas: string[] = [`# Imperium 3D Studio — ${r.filamentos.length} filamento(s), unidades em mm, Z para cima`, `mtllib ${base}.mtl`];
+    return `newmtl filamento${i + 1}\nKd ${R.toFixed(4)} ${G.toFixed(4)} ${B.toFixed(4)}\n\n`;
+  }).join("");
+  const linhas: string[] = [`# Imperium 3D Studio — ${usados.size} filamento(s), unidades em mm, Z para cima`, `mtllib ${base}.mtl`];
   const p = m.pos;
   for (let i = 0; i < p.length; i += 3) linhas.push(`v ${p[i].toFixed(4)} ${p[i + 1].toFixed(4)} ${p[i + 2].toFixed(4)}`);
-  const nf = m.idx.length / 3;
   for (let k = 0; k < r.filamentos.length; k++) {
+    if (!usados.has(k)) continue;
     linhas.push(`usemtl filamento${k + 1}`);
     for (let f = 0; f < nf; f++) if (r.rotulos[f] === k) linhas.push(`f ${m.idx[f * 3] + 1} ${m.idx[f * 3 + 1] + 1} ${m.idx[f * 3 + 2] + 1}`);
   }
-  return zipSync({ [`${base}.obj`]: strToU8(linhas.join("\n") + "\n"), [`${base}.mtl`]: strToU8(mtl) }, { level: 6 });
+  return { [`${base}.obj`]: strToU8(linhas.join("\n") + "\n"), [`${base}.mtl`]: strToU8(mtl) };
 }
