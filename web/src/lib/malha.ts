@@ -6,7 +6,8 @@
  */
 import { zipSync, strToU8 } from "fflate";
 
-export interface Malha { pos: Float32Array; idx: Uint32Array }
+export interface Malha { pos: Float32Array; idx: Uint32Array; /** face de origem (antes do reparo); SEM_ORIGEM em faces criadas */ origem?: Uint32Array }
+export const SEM_ORIGEM = 0xffffffff;
 
 export interface Relatorio {
   vertices: number;
@@ -41,21 +42,16 @@ export function soldar(pos: Float32Array, idx?: Uint32Array | null): Malha {
     remap[i] = j;
   }
   const origem = idx ?? Uint32Array.from({ length: n }, (_, i) => i);
-  const faces: number[] = [];
+  const faces: number[] = []; const de: number[] = [];
+  const vistas = new Set<string>();
   for (let f = 0; f < origem.length; f += 3) {
     const a = remap[origem[f]], b = remap[origem[f + 1]], c = remap[origem[f + 2]];
-    if (a !== b && b !== c && a !== c) faces.push(a, b, c); // descarta degeneradas
+    if (a === b || b === c || a === c) continue; // degenerada
+    const t = [a, b, c].sort((p, q) => p - q).join(",");
+    if (vistas.has(t)) continue;                   // duplicada
+    vistas.add(t); faces.push(a, b, c); de.push(f / 3);
   }
-  return { pos: Float32Array.from(novoPos), idx: Uint32Array.from(removerDuplicadas(faces)) };
-}
-
-function removerDuplicadas(faces: number[]): number[] {
-  const vistas = new Set<string>(); const out: number[] = [];
-  for (let f = 0; f < faces.length; f += 3) {
-    const t = [faces[f], faces[f + 1], faces[f + 2]].sort((p, q) => p - q).join(",");
-    if (!vistas.has(t)) { vistas.add(t); out.push(faces[f], faces[f + 1], faces[f + 2]); }
-  }
-  return out;
+  return { pos: Float32Array.from(novoPos), idx: Uint32Array.from(faces), origem: Uint32Array.from(de) };
 }
 
 /** Mapa de arestas dirigidas → usado para achar bordas abertas e arestas com mais de 2 faces. */
@@ -82,6 +78,7 @@ export function fecharFuros(m: Malha, maxArestasPorFuro = 2000): { malha: Malha;
     if (dirigida.has(a * nv + b)) proximo.set(b, a); else proximo.set(a, b);
   }
   const pos = Array.from(m.pos); const idx = Array.from(m.idx);
+  const origem = m.origem ? Array.from(m.origem) : null;
   let fechados = 0;
   const usados = new Set<number>();
   for (const inicio of proximo.keys()) {
@@ -99,10 +96,10 @@ export function fecharFuros(m: Malha, maxArestasPorFuro = 2000): { malha: Malha;
     let cx = 0, cy = 0, cz = 0;
     for (const p of laco) { cx += m.pos[p * 3]; cy += m.pos[p * 3 + 1]; cz += m.pos[p * 3 + 2]; }
     const c = pos.length / 3; pos.push(cx / laco.length, cy / laco.length, cz / laco.length);
-    for (let i = 0; i < laco.length; i++) idx.push(laco[i], laco[(i + 1) % laco.length], c);
+    for (let i = 0; i < laco.length; i++) { idx.push(laco[i], laco[(i + 1) % laco.length], c); origem?.push(SEM_ORIGEM); }
     fechados++;
   }
-  return { malha: { pos: Float32Array.from(pos), idx: Uint32Array.from(idx) }, fechados };
+  return { malha: { pos: Float32Array.from(pos), idx: Uint32Array.from(idx), origem: origem ? Uint32Array.from(origem) : undefined }, fechados };
 }
 
 export function volume(m: Malha): number {
