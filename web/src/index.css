@@ -1,0 +1,34 @@
+:root { font-family: system-ui, sans-serif; color: #1c1c1c; background: #f6f5f3; }
+* { box-sizing: border-box; }
+body { margin: 0; }
+button { background: #1c1c1c; color: #fff; border: 0; border-radius: 6px; padding: 8px 14px; cursor: pointer; font: inherit; }
+button:disabled { opacity: .4; cursor: not-allowed; }
+button.discreto { background: transparent; color: #666; }
+button.link { background: none; color: #b5651d; padding: 0; text-decoration: underline; }
+input, select, textarea { width: 100%; padding: 8px; border: 1px solid #ccc; border-radius: 6px; font: inherit; margin-top: 4px; }
+textarea { min-height: 70px; }
+label { display: block; font-size: 14px; }
+small { color: #666; display: block; margin-top: 2px; }
+.topo { display: flex; justify-content: space-between; align-items: center; padding: 12px 24px; background: #fff; border-bottom: 1px solid #e4e1dc; }
+.topo nav { display: flex; gap: 8px; }
+.caixa { max-width: 420px; margin: 40px auto; padding: 24px; background: #fff; border-radius: 10px; }
+.caixa.larga { max-width: 960px; }
+.caixa form { display: grid; gap: 12px; }
+.grade { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px; }
+.inteira { grid-column: 1 / -1; }
+.check { display: flex; gap: 8px; align-items: center; margin: 6px 0; }
+.check input { width: auto; margin: 0; }
+fieldset { border: 1px solid #e4e1dc; border-radius: 8px; }
+.lista { list-style: none; padding: 0; }
+.lista li { display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; padding: 12px 0; border-bottom: 1px solid #eee; }
+.lista li button { grid-row: 1 / span 2; grid-column: 2; align-self: center; }
+.selo { font-size: 12px; background: #f1e6da; color: #8a4d24; padding: 2px 8px; border-radius: 10px; }
+.duas { display: grid; grid-template-columns: 1fr 300px; gap: 24px; }
+.resumo { background: #faf8f5; border-radius: 8px; padding: 16px; align-self: start; position: sticky; top: 16px; }
+.resumo table { width: 100%; font-size: 14px; border-collapse: collapse; margin-bottom: 12px; }
+.resumo td { padding: 4px 0; } .resumo td:last-child { text-align: right; }
+.resumo .total td { border-top: 1px solid #ddd; font-weight: 600; }
+.preco { font-size: 32px; font-weight: 700; margin: 0 0 12px; }
+.aviso { font-size: 13px; color: #8a4d24; }
+.erro { color: #b00020; }
+@media (max-width: 760px) { .duas { grid-template-columns: 1fr; } }
