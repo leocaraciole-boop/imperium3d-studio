@@ -1,6 +1,6 @@
 import { zipSync, strToU8 } from "fflate";
-import { prepararParaImpressao, exportarSTL, exportar3MF, estimarGramas, type Malha, type Relatorio } from "./malha";
-import { reduzirCores, exportarOBJColorido, arquivosOBJColorido, contarTrocas, gastoDasTrocas, CORES_AMS_LITE, type Filamento } from "./cores";
+import { prepararParaImpressao, exportarSTL, exportar3MF, estimarGramas, exportar3MFUnificado, arquivosOBJUnificado, type Malha, type Relatorio, type ItemUnificado } from "./malha";
+import { reduzirCores, exportarOBJColorido, arquivosOBJColorido, contarTrocas, gastoDasTrocas, CORES_AMS_LITE, sugerirNumeroCores, type Filamento } from "./cores";
 import { criarManifold, sugerirCortes, dividirEmPartes, malhaPinoSolto, OPCOES_PADRAO, HORAS_POR_GRAMA } from "./partes";
 import { dividirPorCor, malhaPinoCor } from "./porcor";
 import ModuleFactory from "manifold-3d";
@@ -9,6 +9,7 @@ import wasmUrl from "manifold-3d/manifold.wasm?url";
 let malha: Malha | null = null;
 let cores: Uint8Array | null = null;
 let ultimasCores: { n: number; rotulos: Uint8Array; filamentos: Filamento[] } | null = null;
+const unificados: Record<string, { itens: ItemUnificado[]; cores: string[] }> = {};
 let baseCores: { n: number; rotulos: Uint8Array; filamentos: Filamento[] } | null = null;
 let nome = "modelo";
 let gramasInteira = 0, volumeInteira = 1;
@@ -32,11 +33,26 @@ self.onmessage = async (e: MessageEvent) => {
       malha = r.malha; gramasInteira = estimarGramas(r.relatorio); volumeInteira = r.relatorio.volumeCm3 || 1;
       const stl = exportarSTL(malha); const tmf = exportar3MF(malha, nome);
       responder({ tipo: "preparado", relatorio: r.relatorio, gramas: estimarGramas(r.relatorio), stl, tmf, temCores: !!cores }, [stl, tmf.buffer]);
+      for (const k of Object.keys(unificados)) delete unificados[k];
+      // cores automáticas: já sugere o número de cores e separa
+      if (cores) {
+        responder({ tipo: "progresso", texto: "Identificando as cores do modelo…" });
+        const n = sugerirNumeroCores(malha, cores);
+        const rc = reduzirCores(malha, cores, n);
+        baseCores = { n, rotulos: rc.rotulos, filamentos: rc.filamentos };
+        responderCores(rc.rotulos, rc.filamentos, n, false, true);
+      }
     } else if (d.tipo === "cores") {
       if (!malha || !cores) throw new Error("Prepare a malha primeiro.");
       const r = reduzirCores(malha, cores, d.n);
       baseCores = { n: d.n, rotulos: r.rotulos, filamentos: r.filamentos };
       responderCores(r.rotulos, r.filamentos, d.n, false);
+    } else if (d.tipo === "unificado") {
+      const u = unificados[d.fonte as string]; if (!u) throw new Error("Gere as partes de novo antes de baixar o arquivo unificado.");
+      responder({ tipo: "progresso", texto: "Montando o arquivo unificado…" });
+      const base = `${nome}_${d.fonte === "inteira" ? "colorido" : d.fonte === "porCor" ? "por_cor" : "partes"}_unificado`;
+      const dados = d.formato === "3mf" ? exportar3MFUnificado(u.itens, u.cores, base) : zipSync(arquivosOBJUnificado(u.itens, u.cores, base), { level: 6 });
+      responder({ tipo: "unificado", formato: d.formato, nomeArquivo: `${base}.${d.formato === "3mf" ? "3mf" : "zip"}`, dados }, [dados.buffer]);
     } else if (d.tipo === "ajustarCores") {
       // troca a cor de cada filamento e/ou junta regiões, sempre a partir da separação automática
       if (!malha || !baseCores) throw new Error("Escolha o número de cores primeiro.");
@@ -60,6 +76,9 @@ self.onmessage = async (e: MessageEvent) => {
       const opc = { ...OPCOES_PADRAO, pinoDiamMm: d.pinoDiamMm, folgaMm: d.folgaMm, cortesZ: d.cortesZ as number[] };
       const cor = ultimasCores;
       const r = dividirEmPartes(w, malha, cor?.rotulos ?? null, opc);
+      unificados.partes = cor
+        ? { itens: r.pecas.map((p) => ({ nome: p.nome, malha: p.malha, rotulos: p.rotulos })), cores: cor.filamentos.map((f) => f.hex) }
+        : { itens: r.pecas.map((p, k) => ({ nome: p.nome, malha: p.malha, filamento: k % PALETA_PARTES.length })), cores: PALETA_PARTES.slice(0, Math.min(r.pecas.length, PALETA_PARTES.length)) };
 
       const arquivos: Record<string, Uint8Array> = {};
       const base = nome.replace(/[^\w-]+/g, "_") || "modelo";
@@ -112,6 +131,7 @@ self.onmessage = async (e: MessageEvent) => {
       const w = await manifold(); const cor = ultimasCores;
       const opc = { volumeMinCm3: d.volumeMinCm3, pinoDiamMm: d.pinoDiamMm, pinoAlturaMm: OPCOES_PADRAO.pinoAlturaMm, folgaMm: d.folgaMm };
       const r = dividirPorCor(w, malha, cor.rotulos, cor.n, opc, (t) => responder({ tipo: "progresso", texto: t }));
+      unificados.porCor = { itens: r.pecas.map((p) => ({ nome: `${p.nome}_filamento${p.filamento + 1}`, malha: p.malha, filamento: p.filamento })), cores: cor.filamentos.map((f) => f.hex) };
       const base = nome.replace(/[^\w-]+/g, "_") || "modelo";
       const arquivos: Record<string, Uint8Array> = {};
       const pecas = r.pecas.map((p) => {
@@ -150,7 +170,7 @@ self.onmessage = async (e: MessageEvent) => {
 };
 
 /** Responde a separação de cores atual (prévia, trocas, purga e ZIP) e guarda para as divisões. */
-function responderCores(rotulos: Uint8Array, filamentos: Filamento[], n: number, ajustado: boolean) {
+function responderCores(rotulos: Uint8Array, filamentos: Filamento[], n: number, ajustado: boolean, sugerido = false) {
   const m = malha!;
   ultimasCores = { n, rotulos, filamentos };
   const trocas = contarTrocas(m, rotulos, n); const g = gastoDasTrocas(trocas);
@@ -162,7 +182,8 @@ function responderCores(rotulos: Uint8Array, filamentos: Filamento[], n: number,
     pos[o] = m.pos[v]; pos[o + 1] = m.pos[v + 1]; pos[o + 2] = m.pos[v + 2];
     cor[o] = c[0]; cor[o + 1] = c[1]; cor[o + 2] = c[2];
   }
-  responder({ tipo: "cores", ajustado, n, filamentos, trocas, purgaG: g.purgaG, horasExtras: g.horasExtras, zip, pos, cor }, [zip.buffer, pos.buffer, cor.buffer]);
+  unificados.inteira = { itens: [{ nome, malha: m, rotulos }], cores: filamentos.map((f) => f.hex) };
+  responder({ tipo: "cores", ajustado, sugerido, n, filamentos, trocas, purgaG: g.purgaG, horasExtras: g.horasExtras, zip, pos, cor }, [zip.buffer, pos.buffer, cor.buffer]);
 }
 
 function leiaMe(pecas: { nome: string; dimensoesMm: number[]; virada: boolean; gramas: number; horas: number; cores: number[] }[],

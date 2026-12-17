@@ -215,3 +215,83 @@ export function estimarGramas(r: Relatorio, preenchimentoPct = 15, paredesMm = 1
   const miolo = Math.max(0, r.volumeCm3 - casca) * (preenchimentoPct / 100);
   return Math.round((casca + miolo) * 1.24);
 }
+
+/** Um item do arquivo unificado: malha já apoiada em z = 0 e cor por face (ou uma só cor). */
+export interface ItemUnificado { nome: string; malha: Malha; rotulos?: Uint8Array | null; filamento?: number }
+
+/** Arruma as peças lado a lado numa mesa de `mesaMm` (fileiras), sem sobrepor. Devolve o deslocamento XY de cada uma. */
+export function arrumarNaMesa(itens: ItemUnificado[], mesaMm = 256, espaco = 6): [number, number][] {
+  const caixas = itens.map((it) => {
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity; const p = it.malha.pos;
+    for (let i = 0; i < p.length; i += 3) { x0 = Math.min(x0, p[i]); x1 = Math.max(x1, p[i]); y0 = Math.min(y0, p[i + 1]); y1 = Math.max(y1, p[i + 1]); }
+    return { x0, y0, w: x1 - x0, h: y1 - y0 };
+  });
+  const ordem = caixas.map((_, i) => i).sort((a, b) => caixas[b].h - caixas[a].h);
+  const desl: [number, number][] = new Array(itens.length);
+  let x = espaco, y = espaco, alturaFila = 0;
+  for (const i of ordem) {
+    const c = caixas[i];
+    if (x + c.w > mesaMm - espaco && x > espaco) { x = espaco; y += alturaFila + espaco; alturaFila = 0; }
+    desl[i] = [x - c.x0, y - c.y0];
+    x += c.w + espaco; alturaFila = Math.max(alturaFila, c.h);
+  }
+  return desl;
+}
+
+/**
+ * 3MF único com todas as peças como objetos separados, já arrumadas na mesa, e a cor de cada
+ * triângulo pelo material padrão do 3MF (basematerials + pid/p1). Os fatiadores que leem cor de
+ * 3MF padrão (Bambu Studio recente, Orca) abrem com as cores; os outros abrem só a forma.
+ */
+export function exportar3MFUnificado(itens: ItemUnificado[], cores: string[], nome = "modelo"): Uint8Array {
+  const desl = arrumarNaMesa(itens);
+  const x: string[] = [];
+  x.push(`<?xml version="1.0" encoding="UTF-8"?>\n<model unit="millimeter" xml:lang="pt-BR" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">`);
+  x.push(`<metadata name="Title">${nome.replace(/[<&"]/g, "")}</metadata><metadata name="Application">Imperium 3D Studio</metadata><resources>`);
+  const MAT = 1;
+  x.push(`<basematerials id="${MAT}">${cores.map((c, i) => `<base name="Filamento ${i + 1}" displaycolor="${c.toUpperCase()}FF"/>`).join("")}</basematerials>`);
+  itens.forEach((it, k) => {
+    const id = k + 2; const [dx, dy] = desl[k]; const p = it.malha.pos, I = it.malha.idx;
+    const pad = it.filamento ?? 0;
+    x.push(`<object id="${id}" type="model" name="${it.nome.replace(/[<&"]/g, "")}" pid="${MAT}" pindex="${pad}"><mesh><vertices>`);
+    const l: string[] = [];
+    for (let i = 0; i < p.length; i += 3) l.push(`<vertex x="${(p[i] + dx).toFixed(3)}" y="${(p[i + 1] + dy).toFixed(3)}" z="${p[i + 2].toFixed(3)}"/>`);
+    x.push(l.join("")); l.length = 0; x.push(`</vertices><triangles>`);
+    for (let f = 0; f < I.length / 3; f++) {
+      const c = it.rotulos ? it.rotulos[f] : pad;
+      l.push(c === pad ? `<triangle v1="${I[f * 3]}" v2="${I[f * 3 + 1]}" v3="${I[f * 3 + 2]}"/>` : `<triangle v1="${I[f * 3]}" v2="${I[f * 3 + 1]}" v3="${I[f * 3 + 2]}" pid="${MAT}" p1="${c}"/>`);
+    }
+    x.push(l.join("")); x.push(`</triangles></mesh></object>`);
+  });
+  x.push(`</resources><build>${itens.map((_, k) => `<item objectid="${k + 2}"/>`).join("")}</build></model>`);
+  return zipSync({
+    "[Content_Types].xml": strToU8(`<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/></Types>`),
+    "_rels/.rels": strToU8(`<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Target="/3D/3dmodel.model" Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>`),
+    "3D/3dmodel.model": strToU8(x.join("")),
+  }, { level: 6 });
+}
+
+/** OBJ + MTL únicos com todas as peças (um "o" por peça), arrumadas na mesa; caminho garantido de cores no Bambu Studio. */
+export function arquivosOBJUnificado(itens: ItemUnificado[], cores: string[], nome = "modelo"): Record<string, Uint8Array> {
+  const base = nome.replace(/[^\w-]+/g, "_") || "modelo";
+  const desl = arrumarNaMesa(itens);
+  const mtl = cores.map((c, i) => { const [R, G, B] = [1, 3, 5].map((j) => parseInt(c.slice(j, j + 2), 16) / 255); return `newmtl filamento${i + 1}\nKd ${R.toFixed(4)} ${G.toFixed(4)} ${B.toFixed(4)}\n`; }).join("\n");
+  const l: string[] = [`# Imperium 3D Studio — ${itens.length} peça(s), mm, Z para cima`, `mtllib ${base}.mtl`];
+  let off = 0;
+  itens.forEach((it, k) => {
+    const [dx, dy] = desl[k]; const p = it.malha.pos, I = it.malha.idx; const pad = it.filamento ?? 0;
+    l.push(`o ${it.nome.replace(/\s+/g, "_")}`);
+    for (let i = 0; i < p.length; i += 3) l.push(`v ${(p[i] + dx).toFixed(3)} ${(p[i + 1] + dy).toFixed(3)} ${p[i + 2].toFixed(3)}`);
+    const nf = I.length / 3;
+    for (let c = 0; c < cores.length; c++) {
+      let abriu = false;
+      for (let f = 0; f < nf; f++) {
+        if ((it.rotulos ? it.rotulos[f] : pad) !== c) continue;
+        if (!abriu) { l.push(`usemtl filamento${c + 1}`); abriu = true; }
+        l.push(`f ${I[f * 3] + 1 + off} ${I[f * 3 + 1] + 1 + off} ${I[f * 3 + 2] + 1 + off}`);
+      }
+    }
+    off += p.length / 3;
+  });
+  return { [`${base}.obj`]: strToU8(l.join("\n") + "\n"), [`${base}.mtl`]: strToU8(mtl) };
+}
