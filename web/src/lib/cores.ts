@@ -182,3 +182,72 @@ export function arquivosOBJColorido(m: Malha, r: Pick<ResultadoCores, "rotulos" 
   }
   return { [`${base}.obj`]: strToU8(linhas.join("\n") + "\n"), [`${base}.mtl`]: strToU8(mtl) };
 }
+
+/**
+ * Sugere o número de cores olhando a textura: roda k-means numa amostra para 2..8 cores e para
+ * quando a cor nova quase não melhora o erro (menos de 25%) ou cobre menos de 2% da área.
+ */
+export function sugerirNumeroCores(m: Malha, coresFace: Uint8Array, maximo = 8): number {
+  const nf = m.idx.length / 3; const area = areas(m);
+  const passo = Math.max(1, Math.floor(nf / 40000));
+  const amostra: { L: number; A: number; B: number; w: number }[] = [];
+  for (let f = 0; f < nf; f += passo) {
+    const o = m.origem ? m.origem[f] : f;
+    if (o === SEM_ORIGEM || o * 3 + 2 >= coresFace.length) continue;
+    const [L, A, B] = srgbParaLab(coresFace[o * 3], coresFace[o * 3 + 1], coresFace[o * 3 + 2]);
+    amostra.push({ L, A, B, w: area[f] });
+  }
+  if (amostra.length < 10) return 2;
+  const totalW = amostra.reduce((s, x) => s + x.w, 0) || 1;
+  const rodar = (k: number) => {
+    let semente = 777; const rnd = () => ((semente = (semente * 1103515245 + 12345) % 2147483648) / 2147483648);
+    const d2 = (p: { L: number; A: number; B: number }, c: number[]) => (p.L - c[0]) ** 2 + (p.A - c[1]) ** 2 + (p.B - c[2]) ** 2;
+    const cs: number[][] = [];
+    let maior = amostra[0]; for (const p of amostra) if (p.w > maior.w) maior = p; cs.push([maior.L, maior.A, maior.B]);
+    while (cs.length < k) {
+      const d = amostra.map((p) => Math.min(...cs.map((c) => d2(p, c))) * p.w); const tot = d.reduce((s, x) => s + x, 0);
+      let alvo = rnd() * tot, e = amostra[0]; for (let i = 0; i < amostra.length; i++) { alvo -= d[i]; if (alvo <= 0) { e = amostra[i]; break; } }
+      cs.push([e.L, e.A, e.B]);
+    }
+    let erro = 0; const wk = new Array(k).fill(0);
+    for (let it = 0; it < 15; it++) {
+      const soma = cs.map(() => [0, 0, 0, 0]); erro = 0; wk.fill(0);
+      for (const p of amostra) {
+        let b = 0, bd = Infinity; cs.forEach((c, i) => { const dd = d2(p, c); if (dd < bd) { bd = dd; b = i; } });
+        soma[b][0] += p.L * p.w; soma[b][1] += p.A * p.w; soma[b][2] += p.B * p.w; soma[b][3] += p.w; erro += bd * p.w; wk[b] += p.w;
+      }
+      cs.forEach((c, i) => { if (soma[i][3] > 0) { c[0] = soma[i][0] / soma[i][3]; c[1] = soma[i][1] / soma[i][3]; c[2] = soma[i][2] / soma[i][3]; } });
+    }
+    return { erro, menor: Math.min(...wk) / totalW };
+  };
+  let ant = rodar(2), n = 2;
+  for (let k = 3; k <= maximo; k++) {
+    const r = rodar(k);
+    if (r.menor < 0.02 || r.erro > ant.erro * 0.75) break;
+    n = k; ant = r;
+  }
+  return n;
+}
+
+/** Nome simples da cor, para sugerir o filamento (não é catálogo de fabricante). */
+export function nomeDaCor(hex: string): string {
+  const [r, g, b] = [1, 3, 5].map((j) => parseInt(hex.slice(j, j + 2), 16) / 255);
+  const mx = Math.max(r, g, b), mn = Math.min(r, g, b), l = (mx + mn) / 2, d = mx - mn;
+  const s = d === 0 ? 0 : d / (1 - Math.abs(2 * l - 1));
+  let h = 0;
+  if (d) { if (mx === r) h = ((g - b) / d) % 6; else if (mx === g) h = (b - r) / d + 2; else h = (r - g) / d + 4; h *= 60; if (h < 0) h += 360; }
+  if (l < 0.16) return "preto";
+  if (s < 0.15) return l > 0.85 ? "branco" : l > 0.6 ? "cinza claro" : l > 0.35 ? "cinza" : "cinza escuro";
+  if (h < 15 || h >= 345) return l < 0.35 ? "vinho" : l > 0.7 ? "rosa" : "vermelho";
+  if (h < 45) {
+    if (l < 0.35) return "marrom";
+    if (s < 0.6 && l > 0.45) return "pele / bege";
+    return l > 0.7 ? "pêssego" : "laranja";
+  }
+  if (h < 70) return l < 0.35 ? "oliva" : l > 0.75 ? "creme" : "amarelo";
+  if (h < 160) return l < 0.3 ? "verde escuro" : "verde";
+  if (h < 200) return "ciano";
+  if (h < 255) return l < 0.3 ? "azul marinho" : l > 0.7 ? "azul claro" : "azul";
+  if (h < 290) return "roxo";
+  return l > 0.7 ? "rosa claro" : "magenta";
+}

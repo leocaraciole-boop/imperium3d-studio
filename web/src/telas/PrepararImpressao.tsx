@@ -4,7 +4,7 @@ import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { supabase } from "../lib/supabase";
 import type { Relatorio } from "../lib/malha";
-import type { Filamento } from "../lib/cores";
+import { nomeDaCor, type Filamento } from "../lib/cores";
 
 type Saida = { relatorio: Relatorio; gramas: number; stl: ArrayBuffer; tmf: Uint8Array; temCores: boolean };
 type PecaInfo = { nome: string; dimensoesMm: number[]; volumeCm3: number; virada: boolean; gramas: number; horas: number; cores: number[]; trocas: number; purgaG: number; avisos: string[] };
@@ -63,6 +63,7 @@ export default function PrepararImpressao({ glbUrl, projetoId, orgId, alturaPadr
   const [folga, setFolga] = useState(0.2);
   const [saidaPartes, setSaidaPartes] = useState<SaidaPartes | null>(null);
   const [nBase, setNBase] = useState(0);
+  const [nSugerido, setNSugerido] = useState(0);
   const [base, setBase] = useState<Filamento[]>([]);
   const [hexEsc, setHexEsc] = useState<string[]>([]);
   const [destino, setDestino] = useState<number[]>([]);
@@ -110,9 +111,11 @@ export default function PrepararImpressao({ glbUrl, projetoId, orgId, alturaPadr
       if (d.tipo === "erro") { setEstado(`Erro: ${d.erro}`); return; }
       if (d.tipo === "preparado") { setSaida(d); salvar(d); }
       if (d.tipo === "cores") {
+        if (d.sugerido) setNSugerido(d.n);
         if (!d.ajustado) { setNBase(d.n); setBase(d.filamentos); setHexEsc(d.filamentos.map((f: Filamento) => f.hex)); setDestino(d.filamentos.map((_: Filamento, i: number) => i)); }
         setSaidaCores(d); setSaidaPartes(null); setSaidaPorCor(null); mostrarPrevia(d); }
       if (d.tipo === "cortes") setCortes(d.cortes);
+      if (d.tipo === "unificado") baixar(d.dados, d.nomeArquivo, d.formato === "3mf" ? "model/3mf" : "application/zip");
       if (d.tipo === "partes") { setSaidaPartes(d); mostrarPrevia(d); }
       if (d.tipo === "porCor") { setSaidaPorCor(d); mostrarPrevia(d); }
     };
@@ -138,7 +141,7 @@ export default function PrepararImpressao({ glbUrl, projetoId, orgId, alturaPadr
 
   function processar() {
     if (!geometria.current || !worker.current) return;
-    setProcessando("Reparando a malha…"); setSaida(null); setSaidaCores(null); setSaidaPartes(null); setSaidaPorCor(null); setNPartes(1); setCortes([]); setEstado("");
+    setProcessando("Reparando a malha…"); setSaida(null); setSaidaCores(null); setSaidaPartes(null); setSaidaPorCor(null); setNPartes(1); setCortes([]); setNSugerido(0); setEstado("");
     const c = cenaRef.current; if (c?.previa) { c.cena.remove(c.previa); c.previa = null; } if (c?.modelo) c.modelo.visible = true;
     const { pos, idx, cores } = geometria.current;
     worker.current.postMessage({ tipo: "preparar", pos: pos.slice(), idx: idx.slice(), cores: cores.slice(), opcoes: { alturaMm: altura, yParaCima: true, giroZGraus: giro }, nome });
@@ -160,6 +163,17 @@ export default function PrepararImpressao({ glbUrl, projetoId, orgId, alturaPadr
     setProcessando("Cortando e criando os encaixes (pode levar até 1 minuto)…");
     worker.current?.postMessage({ tipo: "partes", cortesZ: cortes, pinoDiamMm: pinoDiam, folgaMm: folga });
   }
+
+  function baixarUnificado(fonte: "inteira" | "partes" | "porCor", formato: "3mf" | "obj") {
+    worker.current?.postMessage({ tipo: "unificado", fonte, formato });
+  }
+  const BotoesUnificado = ({ fonte }: { fonte: "inteira" | "partes" | "porCor" }) => <>
+    <div className="acoes">
+      <button disabled={!!processando} onClick={() => baixarUnificado(fonte, "3mf")}>Baixar arquivo unificado (3MF)</button>
+      <button className="secundario" disabled={!!processando} onClick={() => baixarUnificado(fonte, "obj")}>Unificado em OBJ + MTL (ZIP)</button>
+    </div>
+    <small>Um arquivo só com {fonte === "inteira" ? "o modelo" : "todas as partes arrumadas na mesa"} e as cores de cada filamento. Se o seu Bambu Studio abrir o 3MF em uma cor só, use o OBJ + MTL (abre com a janela de cores).</small>
+  </>;
 
   function aplicarCores() {
     setSaidaPartes(null); setSaidaPorCor(null);
@@ -235,12 +249,13 @@ export default function PrepararImpressao({ glbUrl, projetoId, orgId, alturaPadr
               {[2, 3, 4, 5, 6, 7, 8].map((n) => <button key={n} className={nBase === n ? "" : "secundario"} disabled={!!processando} onClick={() => gerarCores(n)}>{n} cores</button>)}
             </div>
             {sc && <>
+              {nSugerido > 0 && <p className="sugestao">✔ Cores identificadas automaticamente: sugestão de <strong>{nSugerido} cores</strong>. Ajuste abaixo se quiser.</p>}
               <p style={{ margin: "10px 0 4px" }}><strong>Escolha as cores</strong> <small>(clique no quadrado para trocar pela cor do seu filamento; "juntar" põe duas regiões no mesmo filamento)</small></p>
               <table className="escolher-cores"><tbody>
                 {base.map((f, i) => <tr key={i}>
                   <td><input type="color" value={hexEsc[destino[i]] ?? f.hex} disabled={destino[i] !== i}
                     onChange={(e) => { const h = [...hexEsc]; h[i] = e.target.value.toUpperCase(); setHexEsc(h); }} /></td>
-                  <td>Região {i + 1} <small>({f.areaPct}% · detectada {f.hex})</small></td>
+                  <td>Região {i + 1}: <strong>{nomeDaCor(hexEsc[destino[i]] ?? f.hex)}</strong> <small>({f.areaPct}% · detectada {f.hex})</small></td>
                   <td><select value={destino[i]} onChange={(e) => { const dd = [...destino]; const alvo = +e.target.value;
                       // quem já apontava para esta região passa a apontar para o novo alvo
                       for (let k = 0; k < dd.length; k++) if (dd[k] === i) dd[k] = alvo; dd[i] = alvo; setDestino(dd); }}>
@@ -265,6 +280,7 @@ export default function PrepararImpressao({ glbUrl, projetoId, orgId, alturaPadr
               {sc.n > 4 && <p className="aviso">A Bambu A1 com 1 AMS Lite troca sozinha só 4 cores. Com {sc.n} cores numa peça inteira você teria de trocar filamento à mão durante a impressão. Melhor: divida o modelo em partes abaixo para que cada parte use até 4 cores, ou imprima algumas cores e pinte os detalhes à mão.</p>}
               <div className="acoes"><button onClick={() => baixar(sc.zip as Uint8Array<ArrayBuffer>, `${nome}_${altura}mm_${sc.n}cores.zip`, "application/zip")}>Baixar colorido ({sc.n} cores, ZIP)</button></div>
               <small>No Bambu Studio: descompacte o ZIP (o .obj e o .mtl juntos), arraste o .obj para a mesa e, na janela de cores, associe cada cor a um filamento do AMS.</small>
+              <BotoesUnificado fonte="inteira" />
             </>}
           </>}
 
@@ -304,6 +320,7 @@ export default function PrepararImpressao({ glbUrl, projetoId, orgId, alturaPadr
                   {sp.avisos.map((a) => <p className="aviso" key={a}>{a}</p>)}
                   <div className="acoes"><button onClick={() => baixar(sp.zip as Uint8Array<ArrayBuffer>, `${nome}_${altura}mm_por_cor.zip`, "application/zip")}>Baixar partes por cor (ZIP)</button></div>
                   <small>O ZIP traz um .3mf por parte (o nome diz qual filamento usar), os pinos e um LEIA-ME de montagem.</small>
+                  <BotoesUnificado fonte="porCor" />
                 </>;
               })()}
             </>}
@@ -348,6 +365,7 @@ export default function PrepararImpressao({ glbUrl, projetoId, orgId, alturaPadr
               {sp.pinosSoltos > 0 && <small style={{ display: "block" }}>{sp.pinosSoltos} pino(s) solto(s) incluído(s) no ZIP.</small>}
               {[...sp.avisos, ...sp.pecas.flatMap((p) => p.avisos.map((a) => `${p.nome}: ${a}`))].map((a) => <p className="aviso" key={a}>{a}</p>)}
               <div className="acoes"><button onClick={() => baixar(sp.zip as Uint8Array<ArrayBuffer>, `${nome}_${altura}mm_${sp.pecas.length}partes.zip`, "application/zip")}>Baixar partes (ZIP)</button></div>
+              <BotoesUnificado fonte="partes" />
               <small>O ZIP traz um .3mf por parte{sp.comCores > 0 ? ", a pasta colorido/ com .obj + .mtl de cada parte" : ""} e um LEIA-ME com a montagem. Teste o encaixe a seco antes de colar.</small>
             </>;
           })()}
