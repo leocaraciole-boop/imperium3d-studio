@@ -55,3 +55,5 @@ button.secundario { background: #fff; color: #1c1c1c; border: 1px solid #1c1c1c;
 .paleta i { display: inline-block; width: 14px; height: 14px; border-radius: 3px; vertical-align: -2px; border: 1px solid #0002; }
 .bolinha { display: inline-block; width: 12px; height: 12px; border-radius: 50%; margin-right: 3px; border: 1px solid #0002; vertical-align: middle; }
 .relatorio thead th { text-align: left; font-weight: 600; padding-right: 12px; }
+.escolher-cores td { padding: 3px 10px 3px 0; vertical-align: middle; }
+.escolher-cores input[type="color"] { width: 40px; height: 28px; padding: 0; border: 1px solid #0003; border-radius: 4px; background: none; cursor: pointer; }

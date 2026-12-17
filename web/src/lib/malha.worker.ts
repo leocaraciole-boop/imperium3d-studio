@@ -9,6 +9,7 @@ import wasmUrl from "manifold-3d/manifold.wasm?url";
 let malha: Malha | null = null;
 let cores: Uint8Array | null = null;
 let ultimasCores: { n: number; rotulos: Uint8Array; filamentos: Filamento[] } | null = null;
+let baseCores: { n: number; rotulos: Uint8Array; filamentos: Filamento[] } | null = null;
 let nome = "modelo";
 let gramasInteira = 0, volumeInteira = 1;
 const responder = (msg: unknown, transf: Transferable[] = []) => (self as unknown as Worker).postMessage(msg, transf);
@@ -26,7 +27,7 @@ self.onmessage = async (e: MessageEvent) => {
   const d = e.data;
   try {
     if (d.tipo === "preparar") {
-      nome = d.nome; cores = d.cores ?? null; ultimasCores = null;
+      nome = d.nome; cores = d.cores ?? null; ultimasCores = null; baseCores = null;
       const r = prepararParaImpressao(d.pos, d.idx, d.opcoes);
       malha = r.malha; gramasInteira = estimarGramas(r.relatorio); volumeInteira = r.relatorio.volumeCm3 || 1;
       const stl = exportarSTL(malha); const tmf = exportar3MF(malha, nome);
@@ -34,17 +35,19 @@ self.onmessage = async (e: MessageEvent) => {
     } else if (d.tipo === "cores") {
       if (!malha || !cores) throw new Error("Prepare a malha primeiro.");
       const r = reduzirCores(malha, cores, d.n);
-      ultimasCores = { n: d.n, rotulos: r.rotulos, filamentos: r.filamentos };
-      const zip = exportarOBJColorido(malha, r, `${nome}_${d.n}cores`);
-      // geometria não indexada com cor por vértice para a prévia
-      const nf = malha.idx.length / 3; const pos = new Float32Array(nf * 9); const cor = new Float32Array(nf * 9);
-      const rgb = r.filamentos.map((f) => hexRgb(f.hex));
-      for (let f = 0; f < nf; f++) for (let k = 0; k < 3; k++) {
-        const v = malha.idx[f * 3 + k] * 3; const o = f * 9 + k * 3; const c = rgb[r.rotulos[f]];
-        pos[o] = malha.pos[v]; pos[o + 1] = malha.pos[v + 1]; pos[o + 2] = malha.pos[v + 2];
-        cor[o] = c[0]; cor[o + 1] = c[1]; cor[o + 2] = c[2];
-      }
-      responder({ tipo: "cores", n: d.n, filamentos: r.filamentos, trocas: r.trocas, purgaG: r.purgaG, horasExtras: r.horasExtras, zip, pos, cor }, [zip.buffer, pos.buffer, cor.buffer]);
+      baseCores = { n: d.n, rotulos: r.rotulos, filamentos: r.filamentos };
+      responderCores(r.rotulos, r.filamentos, d.n, false);
+    } else if (d.tipo === "ajustarCores") {
+      // troca a cor de cada filamento e/ou junta regiões, sempre a partir da separação automática
+      if (!malha || !baseCores) throw new Error("Escolha o número de cores primeiro.");
+      const b = baseCores; const hex: string[] = d.hex; const dest: number[] = d.destino;
+      const raiz = (i: number) => { let x = i, passos = 0; while (dest[x] !== x && passos++ < 16) x = dest[x]; return x; };
+      const novo = new Int16Array(b.n).fill(-1); const fil: Filamento[] = [];
+      for (let i = 0; i < b.n; i++) { const r = raiz(i); if (novo[r] < 0) { novo[r] = fil.length; fil.push({ hex: hex[r].toUpperCase(), areaPct: 0 }); } }
+      for (let i = 0; i < b.n; i++) { const k = novo[raiz(i)]; fil[k].areaPct = Math.round((fil[k].areaPct + b.filamentos[i].areaPct) * 10) / 10; }
+      const rot = new Uint8Array(b.rotulos.length);
+      for (let f = 0; f < rot.length; f++) rot[f] = novo[raiz(b.rotulos[f])];
+      responderCores(rot, fil, fil.length, true);
     } else if (d.tipo === "sugerirCortes") {
       if (!malha) throw new Error("Prepare a malha primeiro.");
       const w = await manifold(); const { modelo } = criarManifold(w, malha);
@@ -145,6 +148,22 @@ self.onmessage = async (e: MessageEvent) => {
     responder({ tipo: "erro", erro: (err as Error).message ?? String(err) });
   }
 };
+
+/** Responde a separação de cores atual (prévia, trocas, purga e ZIP) e guarda para as divisões. */
+function responderCores(rotulos: Uint8Array, filamentos: Filamento[], n: number, ajustado: boolean) {
+  const m = malha!;
+  ultimasCores = { n, rotulos, filamentos };
+  const trocas = contarTrocas(m, rotulos, n); const g = gastoDasTrocas(trocas);
+  const zip = exportarOBJColorido(m, { rotulos, filamentos }, `${nome}_${n}cores`);
+  const nf = m.idx.length / 3; const pos = new Float32Array(nf * 9); const cor = new Float32Array(nf * 9);
+  const rgb = filamentos.map((f) => hexRgb(f.hex));
+  for (let f = 0; f < nf; f++) for (let k = 0; k < 3; k++) {
+    const v = m.idx[f * 3 + k] * 3; const o = f * 9 + k * 3; const c = rgb[rotulos[f]];
+    pos[o] = m.pos[v]; pos[o + 1] = m.pos[v + 1]; pos[o + 2] = m.pos[v + 2];
+    cor[o] = c[0]; cor[o + 1] = c[1]; cor[o + 2] = c[2];
+  }
+  responder({ tipo: "cores", ajustado, n, filamentos, trocas, purgaG: g.purgaG, horasExtras: g.horasExtras, zip, pos, cor }, [zip.buffer, pos.buffer, cor.buffer]);
+}
 
 function leiaMe(pecas: { nome: string; dimensoesMm: number[]; virada: boolean; gramas: number; horas: number; cores: number[] }[],
   juntas: { z: number; pino: string; diamMm: number; pecas: [string, string] }[], soltos: number, folga: number, comCores: boolean): string {

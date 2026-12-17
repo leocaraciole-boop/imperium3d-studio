@@ -12,7 +12,7 @@ type Junta = { z: number; pino: string; diamMm: number; pecas: [string, string] 
 type SaidaPartes = { pecas: PecaInfo[]; juntas: Junta[]; pinosSoltos: number; avisos: string[]; zip: Uint8Array; pos: Float32Array; cor: Float32Array; comCores: number };
 type PecaCorInfo = { nome: string; filamento: number; hex: string; dimensoesMm: number[]; volumeCm3: number; gramas: number; horas: number; apoioCm2: number };
 type SaidaPorCor = { pecas: PecaCorInfo[]; juntas: { a: string; b: string; pinos: number; diamMm: number }[]; pinosSoltos: number; avisos: string[]; zip: Uint8Array; pos: Float32Array; cor: Float32Array };
-type SaidaCores = { n: number; filamentos: Filamento[]; trocas: number; purgaG: number; horasExtras: number; zip: Uint8Array; pos: Float32Array; cor: Float32Array };
+type SaidaCores = { ajustado?: boolean; n: number; filamentos: Filamento[]; trocas: number; purgaG: number; horasExtras: number; zip: Uint8Array; pos: Float32Array; cor: Float32Array };
 
 function baixar(dados: BlobPart, nome: string, tipo: string) {
   const url = URL.createObjectURL(new Blob([dados], { type: tipo }));
@@ -62,6 +62,10 @@ export default function PrepararImpressao({ glbUrl, projetoId, orgId, alturaPadr
   const [pinoDiam, setPinoDiam] = useState(6);
   const [folga, setFolga] = useState(0.2);
   const [saidaPartes, setSaidaPartes] = useState<SaidaPartes | null>(null);
+  const [nBase, setNBase] = useState(0);
+  const [base, setBase] = useState<Filamento[]>([]);
+  const [hexEsc, setHexEsc] = useState<string[]>([]);
+  const [destino, setDestino] = useState<number[]>([]);
   const [modoDivisao, setModoDivisao] = useState<"altura" | "cor">("altura");
   const [volMin, setVolMin] = useState(1);
   const [saidaPorCor, setSaidaPorCor] = useState<SaidaPorCor | null>(null);
@@ -105,7 +109,9 @@ export default function PrepararImpressao({ glbUrl, projetoId, orgId, alturaPadr
       setProcessando("");
       if (d.tipo === "erro") { setEstado(`Erro: ${d.erro}`); return; }
       if (d.tipo === "preparado") { setSaida(d); salvar(d); }
-      if (d.tipo === "cores") { setSaidaCores(d); setSaidaPartes(null); setSaidaPorCor(null); mostrarPrevia(d); }
+      if (d.tipo === "cores") {
+        if (!d.ajustado) { setNBase(d.n); setBase(d.filamentos); setHexEsc(d.filamentos.map((f: Filamento) => f.hex)); setDestino(d.filamentos.map((_: Filamento, i: number) => i)); }
+        setSaidaCores(d); setSaidaPartes(null); setSaidaPorCor(null); mostrarPrevia(d); }
       if (d.tipo === "cortes") setCortes(d.cortes);
       if (d.tipo === "partes") { setSaidaPartes(d); mostrarPrevia(d); }
       if (d.tipo === "porCor") { setSaidaPorCor(d); mostrarPrevia(d); }
@@ -153,6 +159,12 @@ export default function PrepararImpressao({ glbUrl, projetoId, orgId, alturaPadr
   function dividir() {
     setProcessando("Cortando e criando os encaixes (pode levar até 1 minuto)…");
     worker.current?.postMessage({ tipo: "partes", cortesZ: cortes, pinoDiamMm: pinoDiam, folgaMm: folga });
+  }
+
+  function aplicarCores() {
+    setSaidaPartes(null); setSaidaPorCor(null);
+    setProcessando("Aplicando as cores escolhidas…");
+    worker.current?.postMessage({ tipo: "ajustarCores", hex: hexEsc, destino });
   }
 
   function dividirPorCor() {
@@ -220,9 +232,27 @@ export default function PrepararImpressao({ glbUrl, projetoId, orgId, alturaPadr
           {saida!.temCores && <>
             <p style={{ margin: "16px 0 4px" }}><strong>Colorido para o AMS</strong></p>
             <div className="acoes">
-              {[2, 3, 4, 5, 6, 7, 8].map((n) => <button key={n} className={sc?.n === n ? "" : "secundario"} disabled={!!processando} onClick={() => gerarCores(n)}>{n} cores</button>)}
+              {[2, 3, 4, 5, 6, 7, 8].map((n) => <button key={n} className={nBase === n ? "" : "secundario"} disabled={!!processando} onClick={() => gerarCores(n)}>{n} cores</button>)}
             </div>
             {sc && <>
+              <p style={{ margin: "10px 0 4px" }}><strong>Escolha as cores</strong> <small>(clique no quadrado para trocar pela cor do seu filamento; "juntar" põe duas regiões no mesmo filamento)</small></p>
+              <table className="escolher-cores"><tbody>
+                {base.map((f, i) => <tr key={i}>
+                  <td><input type="color" value={hexEsc[destino[i]] ?? f.hex} disabled={destino[i] !== i}
+                    onChange={(e) => { const h = [...hexEsc]; h[i] = e.target.value.toUpperCase(); setHexEsc(h); }} /></td>
+                  <td>Região {i + 1} <small>({f.areaPct}% · detectada {f.hex})</small></td>
+                  <td><select value={destino[i]} onChange={(e) => { const dd = [...destino]; const alvo = +e.target.value;
+                      // quem já apontava para esta região passa a apontar para o novo alvo
+                      for (let k = 0; k < dd.length; k++) if (dd[k] === i) dd[k] = alvo; dd[i] = alvo; setDestino(dd); }}>
+                    <option value={i}>{destino[i] === i ? "filamento próprio" : `região ${i + 1}`}</option>
+                    {base.map((_, j) => j !== i && destino[j] === j && <option key={j} value={j}>juntar com região {j + 1}</option>)}
+                  </select></td>
+                </tr>)}
+              </tbody></table>
+              <div className="acoes">
+                <button disabled={!!processando} onClick={aplicarCores}>Aplicar cores</button>
+                <button className="secundario" disabled={!!processando} onClick={() => gerarCores(nBase)}>Voltar às cores detectadas</button>
+              </div>
               <div className="paleta">
                 {sc.filamentos.map((f, i) => <span key={i}><i style={{ background: f.hex }} /> Filamento {i + 1}: {f.hex} ({f.areaPct}%)</span>)}
               </div>
