@@ -123,7 +123,7 @@ export default function ProjetoDetalhe({ projetoId, voltar }: { projetoId: strin
       </ul>
 
       {preparando && orgId && (
-        <Suspense fallback={<p>Carregando visualizador…</p>}><PrepararImpressao key={preparando} glbUrl={preparando} projetoId={projetoId} orgId={orgId}
+        <Suspense fallback={<p>Carregando visualizador…</p>}><PrepararImpressao key={preparando} glbUrl={preparando} projetoId={projetoId} orgId={orgId} fotos={fotos.map((f) => f.url).filter((u): u is string => !!u)}
           alturaPadrao={alturaPadrao} nome={titulo.replace(/[^\w-]+/g, "_").slice(0, 40) || "modelo"} fechar={() => setPreparando(null)} /></Suspense>
       )}
     </main>

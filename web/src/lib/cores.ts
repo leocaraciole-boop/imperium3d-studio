@@ -20,7 +20,7 @@ export interface ResultadoCores {
 const G_POR_TROCA = 0.4;
 const S_POR_TROCA = 57;
 
-function srgbParaLab(r: number, g: number, b: number): [number, number, number] {
+export function srgbParaLab(r: number, g: number, b: number): [number, number, number] {
   const lin = (c: number) => { c /= 255; return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; };
   const R = lin(r), G = lin(g), B = lin(b);
   let x = (R * 0.4124 + G * 0.3576 + B * 0.1805) / 0.95047;
@@ -148,7 +148,7 @@ export function contarTrocas(m: Malha, rot: Uint8Array, n: number, alturaCamadaM
   return trocas;
 }
 
-function labParaHex([L, A, B]: number[]): string {
+export function labParaHex([L, A, B]: number[]): string {
   let y = (L + 16) / 116, x = A / 500 + y, z = y - B / 200;
   const fi = (t: number) => (t ** 3 > 0.008856 ? t ** 3 : (t - 16 / 116) / 7.787);
   x = fi(x) * 0.95047; y = fi(y); z = fi(z) * 1.08883;
@@ -237,11 +237,11 @@ export function nomeDaCor(hex: string): string {
   let h = 0;
   if (d) { if (mx === r) h = ((g - b) / d) % 6; else if (mx === g) h = (b - r) / d + 2; else h = (r - g) / d + 4; h *= 60; if (h < 0) h += 360; }
   if (l < 0.16) return "preto";
-  if (s < 0.15) return l > 0.85 ? "branco" : l > 0.6 ? "cinza claro" : l > 0.35 ? "cinza" : "cinza escuro";
+  if (s < 0.15) return l > 0.8 ? "branco" : l > 0.6 ? "cinza claro" : l > 0.35 ? "cinza" : "cinza escuro";
   if (h < 15 || h >= 345) return l < 0.35 ? "vinho" : l > 0.7 ? "rosa" : "vermelho";
   if (h < 45) {
     if (l < 0.35) return "marrom";
-    if (s < 0.6 && l > 0.45) return "pele / bege";
+    if (s < 0.78 && l > 0.4 && l < 0.88) return "pele / bege";
     return l > 0.7 ? "pêssego" : "laranja";
   }
   if (h < 70) return l < 0.35 ? "oliva" : l > 0.75 ? "creme" : "amarelo";
