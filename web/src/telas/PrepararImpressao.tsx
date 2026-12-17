@@ -5,6 +5,7 @@ import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { supabase } from "../lib/supabase";
 import type { Relatorio } from "../lib/malha";
 import { nomeDaCor, type Filamento } from "../lib/cores";
+import { corrigirPelaFoto, paletaDaFoto, variacoesDaCor, type CorFoto } from "../lib/corfoto";
 
 type Saida = { relatorio: Relatorio; gramas: number; stl: ArrayBuffer; tmf: Uint8Array; temCores: boolean };
 type PecaInfo = { nome: string; dimensoesMm: number[]; volumeCm3: number; virada: boolean; gramas: number; horas: number; cores: number[]; trocas: number; purgaG: number; avisos: string[] };
@@ -44,8 +45,19 @@ function amostrarCores(mesh: THREE.Mesh, nFaces: number, out: number[]) {
   }
 }
 
-export default function PrepararImpressao({ glbUrl, projetoId, orgId, alturaPadrao, nome, fechar }:
-  { glbUrl: string; projetoId: string; orgId: string; alturaPadrao: number; nome: string; fechar: () => void }) {
+/** Lê a foto (URL ou arquivo), reduz para ~200 px e extrai as cores principais sem o fundo. */
+async function lerPaletaDaFoto(fonte: string | Blob): Promise<CorFoto[]> {
+  const blob = typeof fonte === "string" ? await (await fetch(fonte)).blob() : fonte;
+  const bmp = await createImageBitmap(blob);
+  const k = Math.min(1, 200 / Math.max(bmp.width, bmp.height));
+  const w = Math.max(1, Math.round(bmp.width * k)), h = Math.max(1, Math.round(bmp.height * k));
+  const cv = document.createElement("canvas"); cv.width = w; cv.height = h;
+  const ctx = cv.getContext("2d", { willReadFrequently: true })!; ctx.imageSmoothingQuality = "high"; ctx.drawImage(bmp, 0, 0, w, h); bmp.close();
+  return paletaDaFoto(ctx.getImageData(0, 0, w, h).data, w, h, 8).cores;
+}
+
+export default function PrepararImpressao({ glbUrl, projetoId, orgId, alturaPadrao, nome, fechar, fotos = [] }:
+  { glbUrl: string; projetoId: string; orgId: string; alturaPadrao: number; nome: string; fechar: () => void; fotos?: string[] }) {
   const caixa = useRef<HTMLDivElement>(null);
   const cenaRef = useRef<{ cena: THREE.Scene; cam: THREE.PerspectiveCamera; ctl: OrbitControls; modelo: THREE.Object3D | null; previa: THREE.Mesh | null } | null>(null);
   const geometria = useRef<{ pos: Float32Array; idx: Uint32Array; cores: Uint8Array } | null>(null);
@@ -70,6 +82,46 @@ export default function PrepararImpressao({ glbUrl, projetoId, orgId, alturaPadr
   const [modoDivisao, setModoDivisao] = useState<"altura" | "cor">("altura");
   const [volMin, setVolMin] = useState(1);
   const [saidaPorCor, setSaidaPorCor] = useState<SaidaPorCor | null>(null);
+  const [paletaFoto, setPaletaFoto] = useState<CorFoto[]>([]);
+  const [fotoSel, setFotoSel] = useState(0);
+  const [fotoEstado, setFotoEstado] = useState("");
+  const [usarFoto, setUsarFoto] = useState(true);
+  const [corrigido, setCorrigido] = useState(false);
+  const [regSel, setRegSel] = useState(0);
+  const [busca, setBusca] = useState("");
+  const paletaRef = useRef<CorFoto[]>([]); const usarFotoRef = useRef(true); const baseRef = useRef<Filamento[]>([]);
+
+  // Cores reais: lidas da foto de referência do projeto (ou de outra foto escolhida pelo usuário).
+  async function carregarFoto(fonte: string | Blob) {
+    setFotoEstado("Lendo as cores da foto…");
+    try {
+      const p = await lerPaletaDaFoto(fonte);
+      paletaRef.current = p; setPaletaFoto(p); setFotoEstado("");
+      if (baseRef.current.length) corrigirComFoto(baseRef.current);
+    } catch (e) { setFotoEstado(`Não consegui ler a foto (${(e as Error).message ?? e}).`); }
+  }
+  useEffect(() => { if (fotos[fotoSel]) carregarFoto(fotos[fotoSel]); // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fotos.join("|"), fotoSel]);
+
+  /** Troca cada cor detectada no modelo pela cor da foto mais parecida e junta as que ficarem iguais. */
+  function corrigirComFoto(filamentos: Filamento[]) {
+    if (!usarFotoRef.current || !paletaRef.current.length || !worker.current) return;
+    const orig = filamentos.map((f) => f.hex);
+    const hex = corrigirPelaFoto(orig, paletaRef.current);
+    const dest = hex.map((h, i) => hex.indexOf(h) === i ? i : hex.indexOf(h));
+    if (hex.every((h, i) => h === orig[i])) { setCorrigido(false); return; }
+    setHexEsc(hex); setDestino(dest); setCorrigido(true);
+    setProcessando("Usando as cores reais da foto…");
+    worker.current.postMessage({ tipo: "ajustarCores", hex, destino: dest });
+  }
+
+  function escolherCor(hexNovo: string) {
+    const raiz = destino[regSel] ?? regSel;
+    const h = [...hexEsc]; h[raiz] = hexNovo.toUpperCase(); setHexEsc(h);
+    setSaidaPartes(null); setSaidaPorCor(null);
+    setProcessando("Aplicando a cor escolhida…");
+    worker.current?.postMessage({ tipo: "ajustarCores", hex: h, destino });
+  }
 
   useEffect(() => {
     const el = caixa.current!; const w = el.clientWidth, h = 420;
@@ -112,7 +164,9 @@ export default function PrepararImpressao({ glbUrl, projetoId, orgId, alturaPadr
       if (d.tipo === "preparado") { setSaida(d); salvar(d); }
       if (d.tipo === "cores") {
         if (d.sugerido) setNSugerido(d.n);
-        if (!d.ajustado) { setNBase(d.n); setBase(d.filamentos); setHexEsc(d.filamentos.map((f: Filamento) => f.hex)); setDestino(d.filamentos.map((_: Filamento, i: number) => i)); }
+        if (!d.ajustado) { setNBase(d.n); setBase(d.filamentos); baseRef.current = d.filamentos; setRegSel(0); setCorrigido(false);
+          setHexEsc(d.filamentos.map((f: Filamento) => f.hex)); setDestino(d.filamentos.map((_: Filamento, i: number) => i));
+          setTimeout(() => corrigirComFoto(d.filamentos), 0); }
         setSaidaCores(d); setSaidaPartes(null); setSaidaPorCor(null); mostrarPrevia(d); }
       if (d.tipo === "cortes") setCortes(d.cortes);
       if (d.tipo === "unificado") baixar(d.dados, d.nomeArquivo, d.formato === "3mf" ? "model/3mf" : "application/zip");
@@ -249,13 +303,15 @@ export default function PrepararImpressao({ glbUrl, projetoId, orgId, alturaPadr
               {[2, 3, 4, 5, 6, 7, 8].map((n) => <button key={n} className={nBase === n ? "" : "secundario"} disabled={!!processando} onClick={() => gerarCores(n)}>{n} cores</button>)}
             </div>
             {sc && <>
-              {nSugerido > 0 && <p className="sugestao">✔ Cores identificadas automaticamente: sugestão de <strong>{nSugerido} cores</strong>. Ajuste abaixo se quiser.</p>}
+              {nSugerido > 0 && <p className="sugestao">✔ Cores identificadas automaticamente: sugestão de <strong>{nSugerido} cores</strong>{corrigido && <>, com os tons corrigidos pela foto de referência</>}. Ajuste abaixo se quiser.</p>}
+              {(() => { const nomes = paletaFoto.map((c) => c.nome).filter((n, i, a) => a.indexOf(n) === i);
+                return nomes.length > nBase && <p className="aviso" style={{ marginTop: 6 }}>Na foto aparecem {nomes.length} cores ({nomes.join(", ")}). Se faltar alguma, escolha mais cores acima ou pinte o detalhe à mão.</p>; })()}
               <p style={{ margin: "10px 0 4px" }}><strong>Escolha as cores</strong> <small>(clique no quadrado para trocar pela cor do seu filamento; "juntar" põe duas regiões no mesmo filamento)</small></p>
               <table className="escolher-cores"><tbody>
-                {base.map((f, i) => <tr key={i}>
+                {base.map((f, i) => <tr key={i} className={(destino[regSel] ?? regSel) === destino[i] ? "selecionada" : ""} onClick={() => setRegSel(i)}>
                   <td><input type="color" value={hexEsc[destino[i]] ?? f.hex} disabled={destino[i] !== i}
                     onChange={(e) => { const h = [...hexEsc]; h[i] = e.target.value.toUpperCase(); setHexEsc(h); }} /></td>
-                  <td>Região {i + 1}: <strong>{nomeDaCor(hexEsc[destino[i]] ?? f.hex)}</strong> <small>({f.areaPct}% · detectada {f.hex})</small></td>
+                  <td>Região {i + 1}: <strong>{nomeDaCor(hexEsc[destino[i]] ?? f.hex)}</strong> <small>({f.areaPct}% · no modelo {f.hex})</small></td>
                   <td><select value={destino[i]} onChange={(e) => { const dd = [...destino]; const alvo = +e.target.value;
                       // quem já apontava para esta região passa a apontar para o novo alvo
                       for (let k = 0; k < dd.length; k++) if (dd[k] === i) dd[k] = alvo; dd[i] = alvo; setDestino(dd); }}>
@@ -266,7 +322,32 @@ export default function PrepararImpressao({ glbUrl, projetoId, orgId, alturaPadr
               </tbody></table>
               <div className="acoes">
                 <button disabled={!!processando} onClick={aplicarCores}>Aplicar cores</button>
-                <button className="secundario" disabled={!!processando} onClick={() => gerarCores(nBase)}>Voltar às cores detectadas</button>
+                <button className="secundario" disabled={!!processando} onClick={() => gerarCores(nBase)}>Voltar às cores sugeridas</button>
+              </div>
+
+              <div className="caixa-cor">
+                <p style={{ margin: "0 0 6px" }}>Trocando a cor da <strong>região {(destino[regSel] ?? regSel) + 1}</strong> <small>(clique numa linha da tabela para escolher outra região)</small></p>
+
+                <p style={{ margin: "8px 0 4px" }}><strong>Cores reais da foto</strong>{fotos.length > 1 && <> · {fotos.map((_, k) => <button key={k} className={`link${k === fotoSel ? " ativo" : ""}`} onClick={() => setFotoSel(k)}>foto {k + 1}</button>)}</>}</p>
+                {fotoEstado && <small>{fotoEstado}</small>}
+                {paletaFoto.length > 0 ? <>
+                  <div className="amostras">
+                    {paletaFoto.map((c) => <button key={c.hex} className="amostra" title={`${c.nome} ${c.hex}`} disabled={!!processando} onClick={() => escolherCor(c.hex)}>
+                      <i style={{ background: c.hex }} /><span>{c.nome}<small>{c.pct}% da foto</small></span></button>)}
+                  </div>
+                  <label className="check"><input type="checkbox" checked={usarFoto} onChange={(e) => { setUsarFoto(e.target.checked); usarFotoRef.current = e.target.checked;
+                    if (e.target.checked) corrigirComFoto(base); else gerarCores(nBase); }} /> Ajustar a sugestão automática pelas cores da foto</label>
+                </> : !fotoEstado && <small>{fotos.length ? "" : "Este projeto não tem foto de referência. "}Você pode escolher uma foto abaixo (ela não é enviada, só lida aqui no navegador).</small>}
+                <label className="arquivo-foto">Usar outra foto<input type="file" accept="image/*" onChange={(e) => { const f = e.target.files?.[0]; if (f) carregarFoto(f); }} /></label>
+
+                <p style={{ margin: "12px 0 4px" }}><strong>Escreva a cor que você quer</strong></p>
+                <input className="busca-cor" placeholder="ex.: azul, verde musgo, dourado, pele, #FF8800" value={busca} onChange={(e) => setBusca(e.target.value)} />
+                {busca.trim() && (() => { const v = variacoesDaCor(busca); if (!v) return <p><small>Não conheço essa cor. Tente outro nome (azul, vinho, bege…) ou um código como #FF8800.</small></p>;
+                  return <div className="variacoes">
+                    {v.nomeadas.length > 1 && <div className="linha-var"><small>Tons com esse nome</small><div>{v.nomeadas.map((c) => <button key={c.nome} className="cor nomeada" title={`${c.nome} ${c.hex}`} style={{ background: c.hex }} disabled={!!processando} onClick={() => escolherCor(c.hex)}><span>{c.nome}</span></button>)}</div></div>}
+                    {v.linhas.map((l) => <div className="linha-var" key={l.titulo}><small>{l.titulo}</small><div>{l.cores.map((h) => <button key={h} className="cor" title={h} style={{ background: h }} disabled={!!processando} onClick={() => escolherCor(h)} />)}</div></div>)}
+                    <small>Clique numa cor para usar na região {(destino[regSel] ?? regSel) + 1}. Na tela os tons são aproximados: confira com a cor real do seu filamento.</small>
+                  </div>; })()}
               </div>
               <div className="paleta">
                 {sc.filamentos.map((f, i) => <span key={i}><i style={{ background: f.hex }} /> Filamento {i + 1}: {f.hex} ({f.areaPct}%)</span>)}
